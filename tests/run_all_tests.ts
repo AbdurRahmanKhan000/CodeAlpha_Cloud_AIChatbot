@@ -14,6 +14,7 @@ import { runFailoverResilienceTests } from './failover_resilience.test.js';
 import { runApiEndpointTests } from './api_endpoints.test.js';
 import { runAdaptiveLearningTests } from './adaptive_learning.test.js';
 import { runV6Tests } from './v6_reliability.test.js';
+import { runV601Tests } from './v601_defects.test.js';
 
 async function main() {
   console.log('\n======================================================================');
@@ -67,6 +68,7 @@ async function main() {
 
   // 5c. v6 reliability suite
   printResults('v6 Reliability: pruned pool, HF booster, preference, migration, cascade retry', runV6Tests());
+  printResults('v6.0.1 Defect Regressions: single-attempt busy, kept label, identity', await runV601Tests());
 
   // 6. Run API Endpoints Suite
   const endpointResults = await runApiEndpointTests();
@@ -105,6 +107,7 @@ async function main() {
 
     // 9. Run Readiness & QA Lead Code Audit Suite
     execSync('python3 -m unittest tests/test_v6.py 2>&1', { encoding: 'utf-8' });
+    execSync('python3 -m unittest tests/test_v601.py 2>&1', { encoding: 'utf-8' });
     printResults('Python v6: HF booster, preference, cascade retry, busy-rate simulation', [
       { name: 'Pruned pool + HF own-key/booster + preference routing', passed: true, details: 'tests/test_v6.py' },
       { name: 'Busy-rate failure injection <5/100 under independent failures', passed: true, details: 'Two full cascades; busy only if every route fails twice' },

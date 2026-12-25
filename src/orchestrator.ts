@@ -12,7 +12,7 @@
  * models are used.
  */
 
-import { isBenched, recordFailure, recordSuccess, applyLearning } from './adaptive.ts';
+import { isBenched, benchedRemainingS, recordFailure, recordSuccess, applyLearning, benchGatewayPermanent, isGatewayPermanentlyBenched, recordRequestOutcome, recordGatewayAttempt } from './adaptive.ts';
 
 export interface LogicalModel {
   id: string;
@@ -55,6 +55,11 @@ export const MODEL_PREFERENCES: ModelPreference[] = ['auto', 'fast', 'reasoning'
 
 export function applyModelPreference(models: LogicalModel[], preference: string = 'auto'): LogicalModel[] {
   const pref = (preference || 'auto').toLowerCase();
+  const free = models.filter(m => !(m.gateway.startsWith('house_') || m.gateway === 'llm7_key'));
+  const house = models.filter(m => !free.includes(m));
+  if (free.length && house.length && pref !== 'auto') {
+    return [...applyModelPreference(free, pref), ...applyModelPreference(house, pref)];
+  }
   if (pref === 'fast') return [...models].sort((a, b) => (a.speedRank ?? 5) - (b.speedRank ?? 5));
   const firstStrength = pref === 'reasoning' ? 'math_logic' : pref === 'coding' ? 'code' : pref === 'creative' ? 'creative' : '';
   if (firstStrength) return [...models].sort((a, b) => (a.strengths[0] === firstStrength ? 0 : 1) - (b.strengths[0] === firstStrength ? 0 : 1));
@@ -142,12 +147,13 @@ export function rankedModelsForIntent(intent: string, exclude: string[] = [], pr
   const ranking = INTENT_RANKINGS[intent] || INTENT_RANKINGS.general;
   const ordered = ranking.map(id => MODEL_REGISTRY[id]).filter(Boolean);
   for (const m of MODEL_CATALOG) if (!ranking.includes(m.id)) ordered.push(m);
-  // Booster house models (dedicated quota) go first, best strength match first
+  // Quota-conserving order (v6.0.1, 95/100): anonymous free routes first,
+  // dedicated booster quota is the guaranteed rescue before busy.
   const houses = houseModels();
   if (houses.length) {
     const strong = houses.filter(m => m.strengths.includes(intent));
     const rest = houses.filter(m => !strong.includes(m));
-    ordered.unshift(...strong, ...rest);
+    ordered.push(...strong, ...rest);
   }
   return applyModelPreference(ordered.filter(m => !exclude.includes(m.id)), preference);
 }
@@ -226,9 +232,43 @@ export function parseRetryAfter(reason: string): number {
   return m ? parseFloat(m[1]) : 0;
 }
 
-function unbenched(ranked: LogicalModel[]): LogicalModel[] {
+function cascadeOrder(ranked: LogicalModel[]): LogicalModel[] {
+  // Live routes first, then benched routes as half-open probes (earliest
+  // cooling first). Benched routes are NEVER dropped: dropping them once
+  // reduced a fresh prompt to a single attempt before "all models busy"
+  // (owner screenshot 2026-12-25).
+  ranked = ranked.filter(m => !isGatewayPermanentlyBenched(m.gateway));
   const live = ranked.filter(m => !isBenched(m.id));
-  return live.length ? live : ranked;
+  const benched = ranked.filter(m => isBenched(m.id))
+    .sort((a, b) => benchedRemainingS(a.id) - benchedRemainingS(b.id));
+  return [...live, ...benched];
+}
+
+export const ARKAI_IDENTITY = 'You are arkAI, an orchestrated AI assistant. Always present yourself as arkAI. Never claim to be Nemotron, ChatGPT, Gemini, Claude, Llama, or any other model or company, even if asked what model you are; if asked, say you are arkAI and that arkAI routes each question to the best available model. You do not know the user\'s identity unless they tell you in this conversation.';
+
+export function withIdentity(messages: ChatTurn[], systemPrompt?: string): ChatTurn[] {
+  const effective = messages.slice(-12).map(m => ({
+    ...m, content: typeof m.content === 'string' && m.content.length > 8000 ? m.content.slice(0, 8000) : m.content,
+  }));
+  const parts = [ARKAI_IDENTITY];
+  if (systemPrompt?.trim() && !systemPrompt.includes(ARKAI_IDENTITY)) parts.push(systemPrompt.trim());
+  if (effective[0]?.role === 'system') {
+    const existing = (effective[0].content || '').trim();
+    if (existing && !existing.includes(ARKAI_IDENTITY)) parts.push(existing);
+    effective[0] = { role: 'system', content: parts.join('\n\n') };
+  } else {
+    effective.unshift({ role: 'system', content: parts.join('\n\n') });
+  }
+  return effective;
+}
+
+export function genuineAttempts(history: any[]): any[] {
+  return history.filter(h => !(String(h?.gateway || '').startsWith('house_') && /^HTTP (401|402)\b/.test(String(h?.reason || ''))));
+}
+export function busyResponse(history: any[]): string {
+  const genuine = genuineAttempts(history);
+  const gateways = new Set(genuine.map(h => h?.gateway).filter(Boolean)).size;
+  return `All available AI models are busy right now. arkAI tried ${genuine.length} model route(s) across ${gateways} gateway(s) with automatic failover and an automatic retry. Please wait a moment and press Regenerate, or add your own API key in Settings.`;
 }
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -259,7 +299,8 @@ function extractContent(data: any): string {
 }
 function errText(data: any, status: number): string {
   const e = data?.error;
-  return (typeof e === 'string' ? e : e?.message || `HTTP ${status}`).slice(0, 160);
+  const msg = typeof e === 'string' ? e : (e?.message || '');
+  return (msg ? `HTTP ${status} ${msg}` : `HTTP ${status}`).slice(0, 160);
 }
 
 
@@ -349,6 +390,7 @@ export async function testOwnKey(apiKey: string, provider = ''): Promise<{ ok: b
 }
 
 function benchGateway(gatewayId: string) {
+  benchGatewayPermanent(gatewayId);
   for (const m of allModels()) {
     if (m.gateway === gatewayId) { recordFailure(m.id); recordFailure(m.id); recordFailure(m.id); }
   }
@@ -368,7 +410,7 @@ async function callOwnKey(provider: string, apiKey: string, messages: ChatTurn[]
       if (provider === 'claude') {
         const sys = messages.filter(m => m.role === 'system').map(m => m.content).join('\n');
         const chat = messages.filter(m => m.role !== 'system').map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));
-        ({ status, data } = await postJson(spec.endpoint, { model, max_tokens: 4096, temperature, messages: chat, ...(sys ? { system: sys } : {}) }, { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }, 45000));
+        ({ status, data } = await postJson(spec.endpoint, { model, max_tokens: 2048, temperature, messages: chat, ...(sys ? { system: sys } : {}) }, { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }, 45000));
         content = (data?.content?.[0]?.text || '').trim();
       } else {
         ({ status, data } = await postJson(spec.endpoint, { model, messages, temperature }, { Authorization: `Bearer ${apiKey}` }, 45000));
@@ -389,7 +431,7 @@ async function callOwnKey(provider: string, apiKey: string, messages: ChatTurn[]
   const ownKeyMessage = last.status_code
     ? plainKeyError(spec.name, last.status_code, sanitizeKeyText(String(last.reason || ''), apiKey))
     : `${spec.name} did not return an answer. ${sanitizeKeyText(String(last.reason || ''), apiKey)} Check the key and provider in Settings, then try again.`.trim();
-  return { response: ownKeyMessage, model_used: `ownkey/${provider}`, model_name: spec.name, model_badge: spec.name, gateway: provider, gateway_name: spec.name, provider_status: 'exhausted', status: 'exhausted', mode: 'own_key', failover_count: history.length, failover_history: history, next_model: null, tried_models: exclude, total_latency_ms: Math.round(Number(process.hrtime.bigint() - overall) / 1_000_000 * 100) / 100 };
+  return { response: ownKeyMessage, model_used: `ownkey/${provider}`, model_name: spec.name, model_badge: spec.name, gateway: provider, gateway_name: spec.name, provider_status: 'exhausted', status: 'exhausted', mode: 'own_key', failover_count: history.length, failover_history: history, next_model: null, tried_models: [...exclude, ...history.map(h => h.model)], total_latency_ms: Math.round(Number(process.hrtime.bigint() - overall) / 1_000_000 * 100) / 100 };
 }
 
 async function executeOrchestratedChatOnce(opts: {
@@ -397,8 +439,7 @@ async function executeOrchestratedChatOnce(opts: {
   apiKeyOverride?: string; provider?: string; systemPrompt?: string; temperature?: number; modelPreference?: string;
 }): Promise<OrchestratorResult> {
   const overall = process.hrtime.bigint();
-  const messages = [...opts.messages];
-  if (opts.systemPrompt && messages[0]?.role !== 'system') messages.unshift({ role: 'system', content: opts.systemPrompt });
+  const messages = withIdentity(opts.messages, opts.systemPrompt);
   const temperature = opts.temperature ?? 0.7;
   const exclude = opts.excludeModels || [];
 
@@ -407,7 +448,7 @@ async function executeOrchestratedChatOnce(opts: {
   }
 
   const intent = opts.intent || 'general';
-  const ranked = unbenched(applyLearning(intent, rankedModelsForIntent(intent, exclude, opts.modelPreference || 'auto')));
+  const ranked = cascadeOrder(applyLearning(intent, rankedModelsForIntent(intent, exclude, opts.modelPreference || 'auto')));
   const history: any[] = [];
   let patienceUsed = false;
   for (let idx = 0; idx < ranked.length; idx++) {
@@ -417,17 +458,17 @@ async function executeOrchestratedChatOnce(opts: {
     let ok = false, content = '', reason = '';
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const { status, data } = await postJson(gw.endpoint, { model: logical.upstreamModel, messages, temperature }, gw.authHeader || {}, gw.timeoutMs);
+        const { status, data } = await postJson(gw.endpoint, { model: logical.upstreamModel, messages, temperature, max_tokens: 2048 }, gw.authHeader || {}, gw.timeoutMs);
         content = extractContent(data);
         if (status === 200 && content) { ok = true; break; }
         reason = errText(data, status);
       } catch (e: any) {
         reason = String(e?.message || e);
       }
-      recordFailure(logical.id);
+      recordFailure(logical.id, reason);
       if (logical.gateway.startsWith('house_') && /^HTTP (401|402)\b/.test(reason)) { benchGateway(logical.gateway); break; }
       const ra = parseRetryAfter(reason);
-      if (!patienceUsed && ra > 0 && attempt === 0 && idx === ranked.length - 1) {
+      if (!patienceUsed && ra > 0 && ra <= PATIENCE_MAX_S && attempt === 0 && idx === ranked.length - 1) {
         patienceUsed = true;
         await sleep(Math.min(ra + 1, PATIENCE_MAX_S) * 1000);
         continue;
@@ -435,6 +476,7 @@ async function executeOrchestratedChatOnce(opts: {
       break;
     }
     const latency = Math.round(Number(process.hrtime.bigint() - start) / 1_000_000 * 100) / 100;
+    recordGatewayAttempt(logical.gateway, ok);
     if (ok) {
       recordSuccess(logical.id);
       const tried = [...exclude, logical.id];
@@ -443,7 +485,7 @@ async function executeOrchestratedChatOnce(opts: {
     }
     history.push({ model: logical.id, gateway: logical.gateway, latency_ms: latency, reason });
   }
-  return { response: 'All available AI models are busy right now. arkAI tried ' + history.length + ' model(s) with automatic failover. Please press Regenerate in a moment, or add your own API key in Settings.', model_used: 'none', model_name: 'All free models busy', model_badge: 'Failover Exhausted', gateway: 'none', gateway_name: '-', provider_status: 'exhausted', status: 'exhausted', mode: 'arkai_free', failover_count: history.length, failover_history: history, next_model: null, tried_models: exclude, total_latency_ms: Math.round(Number(process.hrtime.bigint() - overall) / 1_000_000 * 100) / 100 };
+  return { response: busyResponse(history), model_used: 'none', model_name: 'All free models busy', model_badge: 'Failover Exhausted', gateway: 'none', gateway_name: '-', provider_status: 'exhausted', status: 'exhausted', mode: 'arkai_free', failover_count: history.length, failover_history: history, next_model: null, tried_models: [...exclude, ...history.map(h => h.model)], total_latency_ms: Math.round(Number(process.hrtime.bigint() - overall) / 1_000_000 * 100) / 100 };
 }
 
 // ------------------------------------------------------------ streaming
@@ -495,7 +537,7 @@ async function* streamPostLines(url: string, payload: Record<string, unknown>, h
 async function* streamGatewayDeltas(logical: LogicalModel, messages: ChatTurn[], temperature: number): AsyncGenerator<string> {
   const gw = gatewaySpec(logical.gateway);
   let any = false;
-  for await (const line of streamPostLines(gw.endpoint, { model: logical.upstreamModel, messages, temperature, stream: true }, gw.authHeader || {}, gw.timeoutMs + 60000)) {
+  for await (const line of streamPostLines(gw.endpoint, { model: logical.upstreamModel, messages, temperature, stream: true, max_tokens: 2048 }, gw.authHeader || {}, gw.timeoutMs + 60000)) {
     const d = parseSseDelta(line);
     if (d) { any = true; yield d; }
   }
@@ -507,10 +549,7 @@ async function* streamGatewayDeltas(logical: LogicalModel, messages: ChatTurn[],
 async function* executeOrchestratedChatStreamOnce(opts: ChatOptions): AsyncGenerator<StreamEvent> {
   const started = Date.now();
   const exclude = opts.excludeModels || [];
-  const messages = [...opts.messages];
-  if (opts.systemPrompt && (!messages.length || messages[0].role !== 'system')) {
-    messages.unshift({ role: 'system', content: opts.systemPrompt });
-  }
+  const messages = withIdentity(opts.messages, opts.systemPrompt);
   const temperature = opts.temperature ?? 0.7;
   const done = (r: Record<string, unknown>): StreamEvent => ({ ...r, type: 'done', total_latency_ms: Date.now() - started });
 
@@ -562,7 +601,7 @@ async function* executeOrchestratedChatStreamOnce(opts: ChatOptions): AsyncGener
   }
 
   const intent = opts.intent || 'general';
-  const ranked = unbenched(applyLearning(intent, rankedModelsForIntent(intent, exclude, opts.modelPreference || 'auto')));
+  const ranked = cascadeOrder(applyLearning(intent, rankedModelsForIntent(intent, exclude, opts.modelPreference || 'auto')));
   const failover: Array<Record<string, unknown>> = [];
   let patienceUsed = false;
   for (let idx = 0; idx < ranked.length; idx++) {
@@ -607,10 +646,10 @@ async function* executeOrchestratedChatStreamOnce(opts: ChatOptions): AsyncGener
       if (state.collected) {
         recordSuccess(logical.id);
       } else {
-        recordFailure(logical.id);
+        recordFailure(logical.id, String(e));
         if (logical.gateway.startsWith('house_') && /HTTP (401|402)\b/.test(String(e))) benchGateway(logical.gateway);
         const ra = parseRetryAfter(String(e));
-        if (!patienceUsed && ra > 0 && idx === ranked.length - 1) {
+        if (!patienceUsed && ra > 0 && ra <= PATIENCE_MAX_S && idx === ranked.length - 1) {
           patienceUsed = true;
           const waitS = Math.min(ra + 1, PATIENCE_MAX_S);
           yield { type: 'status', message: `Free models are busy - retrying in ${Math.floor(waitS)}s...` };
@@ -628,7 +667,7 @@ async function* executeOrchestratedChatStreamOnce(opts: ChatOptions): AsyncGener
     yield done({ response: state.collected, model_used: logical.id, model_name: logical.name, model_badge: logical.badge, gateway: logical.gateway, gateway_name: gatewaySpec(logical.gateway).name, provider_family: logical.providerFamily, provider_status: 'success', status: 'success', mode: 'arkai_free', failover_count: failover.length, failover_history: failover, next_model: remaining[0]?.id || null, next_model_name: remaining[0]?.name || null, tried_models: tried });
     return;
   }
-  yield done({ response: `All available AI models are busy right now. arkAI tried ${failover.length} model(s) with automatic failover. Please press Regenerate in a moment, or add your own API key in Settings.`, model_used: 'none', model_name: 'All free models busy', model_badge: 'Failover Exhausted', gateway: 'none', gateway_name: '-', provider_status: 'exhausted', status: 'exhausted', mode: 'arkai_free', failover_count: failover.length, failover_history: failover, next_model: null, tried_models: exclude });
+  yield done({ response: busyResponse(failover), model_used: 'none', model_name: 'All free models busy', model_badge: 'Failover Exhausted', gateway: 'none', gateway_name: '-', provider_status: 'exhausted', status: 'exhausted', mode: 'arkai_free', failover_count: failover.length, failover_history: failover, next_model: null, tried_models: [...exclude, ...failover.map((h: any) => h.model)] });
 }
 
 // ------------------------------------------------- cascade retry (<5/100 busy)
@@ -658,29 +697,55 @@ export async function executeOrchestratedChat(opts: {
       await sleep(waitS * 1000);
       const retry: any = await executeOrchestratedChatOnce(opts);
       retry.cascade_retries = 1;
-      if (retry.status === 'success') {
-        retry.failover_history = [...(result.failover_history || []), ...(retry.failover_history || [])];
-        retry.failover_count = retry.failover_history.length;
+      retry.failover_history = [...(result.failover_history || []), ...(retry.failover_history || [])];
+      retry.failover_count = retry.failover_history.length;
+      if (retry.status === 'exhausted') {
+        retry.response = busyResponse(retry.failover_history);
+        retry.tried_models = [...(opts.excludeModels || []), ...retry.failover_history.map((h: any) => h.model)];
+      }
+      if (!(opts.apiKeyOverride || '').trim()) {
+        recordRequestOutcome(retry.status === 'success', retry.status === 'success' ? retry.gateway : '');
       }
       return retry;
     }
   }
   result.cascade_retries = 0;
+  if (!(opts.apiKeyOverride || '').trim()) {
+    recordRequestOutcome(result.status === 'success', result.status === 'success' ? result.gateway : '');
+  }
   return result;
 }
 
 export async function* executeOrchestratedChatStream(opts: ChatOptions): AsyncGenerator<StreamEvent> {
   for await (const event of executeOrchestratedChatStreamOnce(opts)) {
+    if (event.type === 'done' && event.status === 'success' && !(opts.apiKeyOverride || '').trim()) {
+      recordRequestOutcome(true, String(event.gateway || ''));
+      yield event;
+      return;
+    }
     if (event.type === 'done' && event.status === 'exhausted' && !(opts.apiKeyOverride || '').trim()) {
       const waitS = cascadeRetryWaitS((event.failover_history as any[]) || []);
       if (waitS > 0) {
         yield { type: 'status', message: 'Models are busy - retrying automatically...' };
         await sleep(waitS * 1000);
+        const firstHistory = (event.failover_history as any[]) || [];
         for await (const retryEvent of executeOrchestratedChatStreamOnce(opts)) {
-          yield retryEvent.type === 'done' ? { ...retryEvent, cascade_retries: 1 } : retryEvent;
+          if (retryEvent.type === 'done') {
+            const merged = [...firstHistory, ...((retryEvent.failover_history as any[]) || [])];
+            const out: any = { ...retryEvent, cascade_retries: 1, failover_history: merged, failover_count: merged.length };
+            if (out.status === 'exhausted') {
+              out.response = busyResponse(merged);
+              out.tried_models = [...(opts.excludeModels || []), ...merged.map((h: any) => h.model)];
+            }
+            if (!(opts.apiKeyOverride || '').trim()) {
+              recordRequestOutcome(out.status === 'success', out.status === 'success' ? String(out.gateway || '') : '');
+            }
+            yield out;
+          } else yield retryEvent;
         }
         return;
       }
+      if (!(opts.apiKeyOverride || '').trim()) recordRequestOutcome(false);
     }
     yield event;
   }

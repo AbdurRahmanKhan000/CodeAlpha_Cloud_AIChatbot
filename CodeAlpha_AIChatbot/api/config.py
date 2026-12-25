@@ -121,6 +121,12 @@ def apply_model_preference(models: List[Dict[str, Any]], intent: str,
     pref = (preference or "auto").lower().strip()
     if pref not in MODEL_PREFERENCES or pref == "auto":
         return models
+    # Preference re-ranks within free and booster tiers separately so it
+    # can never spend dedicated booster quota before free routes.
+    free = [m for m in models if not (str(m.get("gateway","")).startswith("house_") or m.get("gateway") == "llm7_key")]
+    house = [m for m in models if m not in free]
+    if free and house:
+        return apply_model_preference(free, intent, pref) + apply_model_preference(house, intent, pref)
     if pref == "fast":
         return sorted(models, key=lambda m: m.get("speed_rank", 5))
     if pref == "reasoning":
@@ -349,12 +355,16 @@ def ranked_models_for_intent(intent: str, exclude: List[str] = None, preference:
     for m in MODEL_CATALOG:
         if m["id"] not in ranking:
             ordered.append(m)
-    # Booster house models (dedicated quota) go first, best strength match first
+    # Quota-conserving order (v6.0.1, 95/100 target): anonymous free
+    # routes first (fast first-token deadline abandons stalls), dedicated
+    # booster quota is the guaranteed rescue before any busy message.
+    # Booster daily caps are small, so spending them first would exhaust
+    # the rescue exactly when it is needed.
     houses = house_models()
     if houses:
         strong = [m for m in houses if intent in (m.get("strengths") or [])]
         rest = [m for m in houses if m not in strong]
-        ordered = strong + rest + ordered
+        ordered = ordered + strong + rest
     ordered = [m for m in ordered if m["id"] not in exclude_set]
     return apply_model_preference(ordered, intent, preference)
 

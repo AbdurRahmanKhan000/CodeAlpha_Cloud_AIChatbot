@@ -116,7 +116,7 @@ except ImportError:
 app = FastAPI(
     title="arkAI Orchestrated Chatbot",
     description="Free multi-model orchestration: <2ms heuristic routing across anonymous AI gateways (Pollinations + LLM7), cascade failover, model-hopping Regenerate, optional Own-Key mode. No vendor API required.",
-    version="6.0.0",
+    version="6.0.1",
 )
 
 app.add_middleware(
@@ -179,7 +179,7 @@ async def health_check():
         "status": "operational",
         "engine": "arkAI Orchestrated Chatbot",
         "architecture": "Free multi-gateway orchestration (no API key required)",
-        "version": "6.0.0",
+        "version": "6.0.1",
         "api_key_required": False,
         "gateways": {k: {"name": v["name"], "endpoint": v["endpoint"]} for k, v in FREE_GATEWAYS.items()},
         "models_count": len(all_models()),
@@ -222,11 +222,12 @@ async def status_endpoint():
     """Safe public status for Settings > About: model pool, gateway and
     booster configured-or-not (env var names only, never values)."""
     models = _model_status_list()
-    return {"status": "operational", "version": "6.0.0",
+    return {"status": "operational", "version": "6.0.1",
             "api_key_required": False,
             "models_count": len(models), "models": models,
             "boosters": booster_status(),
-            "learning": _adaptive.scoreboard_snapshot()}
+            "learning": _adaptive.scoreboard_snapshot(),
+            "reliability": _adaptive.reliability_snapshot()}
 
 
 @api_router.post("/test-key")
@@ -340,6 +341,7 @@ async def chat_endpoint(req: ChatRequest):
     if not req.skip_patterns and not (req.api_key_override or "").strip():
         pat = _pattern_result(query, routing_time_ms, overall_start_ns)
         if pat is not None:
+            _adaptive.record_request_outcome(True, "local-pattern", pattern=True)
             if req.stream:
                 async def _pat_gen():
                     yield {"type": "meta", "model_used": pat["model_used"],

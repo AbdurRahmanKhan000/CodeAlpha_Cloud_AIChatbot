@@ -47,7 +47,7 @@ import {
 import { downloadAnswerPdf, downloadAnswerDocx } from './export.ts';
 import MarkdownMessage from './Markdown.tsx';
 import {
-  UserSettings, SYSTEM_PRESETS, STORAGE_KEYS, LEGACY_STORAGE_KEYS,
+  UserSettings, SYSTEM_PRESETS, STORAGE_KEYS, LEGACY_STORAGE_KEYS, restoreKeptAnswer,
   migrateSettings, resolveTheme, detectProviderClient, PROVIDER_OPTIONS,
   validateImport, exportAllMarkdown, parseDrafts, formatBytes,
   ThemePreference, ModelPreference,
@@ -437,10 +437,13 @@ export default function App() {
       latencyMs: data?.latency_ms ?? data?.total_latency_ms,
       latencyMicros: data?.latency_micros,
       followUpSuggestions: data?.follow_up_suggestions,
-      modelUsed: data?.model_used || m.modelUsed,
-      modelName: data?.model_name || m.modelName,
-      modelBadge: data?.model_badge || m.modelBadge,
-      gatewayName: data?.gateway_name || m.gatewayName,
+      // Label must match the text: take it from the done payload only when
+      // that payload carries the response; otherwise the meta label that
+      // accompanied the streamed deltas stays.
+      modelUsed: data?.response ? (data?.model_used || m.modelUsed) : m.modelUsed,
+      modelName: data?.response ? (data?.model_name || m.modelName) : m.modelName,
+      modelBadge: data?.response ? (data?.model_badge || m.modelBadge) : m.modelBadge,
+      gatewayName: data?.response ? (data?.gateway_name || m.gatewayName) : m.gatewayName,
       routingTimeMs: data?.routing_time_ms,
       totalLatencyMs: data?.total_latency_ms,
       triedModels: data?.tried_models || m.triedModels,
@@ -606,10 +609,8 @@ export default function App() {
         }))
       });
       if (!data || data.status === 'exhausted') {
-        patchMessage(activeConvId, msg.id, {
-          ...prev, isStreaming: false,
-          notice: 'Other models are busy right now, so your previous answer was kept. Try Regenerate again in a moment.',
-        });
+        patchMessage(activeConvId, msg.id, restoreKeptAnswer(prev,
+          'Other models are busy right now, so your previous answer was kept. Try Regenerate again in a moment.'));
       } else {
         finalizeStreamedMessage(activeConvId, msg.id, data, query);
       }
@@ -686,7 +687,7 @@ export default function App() {
 
   const handleExportAll = (format: 'json' | 'md') => {
     if (format === 'json') {
-      downloadTextFile(JSON.stringify({ app: 'arkAI', version: '6.0.0', exportedAt: new Date().toISOString(), conversations }, null, 2),
+      downloadTextFile(JSON.stringify({ app: 'arkAI', version: '6.0.1', exportedAt: new Date().toISOString(), conversations }, null, 2),
         `arkAI_all_chats_${Date.now()}.json`, 'application/json');
     } else {
       downloadTextFile(exportAllMarkdown(conversations), `arkAI_all_chats_${Date.now()}.md`, 'text/markdown');
@@ -1388,7 +1389,7 @@ export default function App() {
                     <section className={`p-5 rounded-2xl border ${theme === 'dark' ? 'bg-[#121215] border-zinc-800/80' : 'bg-white border-zinc-200 shadow-xs'}`} aria-label="About arkAI">
                       <div className="flex items-center justify-between mb-1">
                         <h2 className={`text-sm font-semibold ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>About arkAI</h2>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-500 border border-indigo-500/20 font-semibold">v6.0.0</span>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-500 border border-indigo-500/20 font-semibold">v6.0.1</span>
                       </div>
                       <p className={`text-xs mb-4 leading-relaxed ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`}>
                         arkAI classifies each question locally in under 2ms, routes it to the best available model, fails over automatically across independent gateways, retries the full cascade once before ever saying “busy”, and labels every answer with the model that produced it. Regenerate always tries a different model and keeps your previous answer if others are busy.
@@ -1409,6 +1410,13 @@ export default function App() {
                       )}
                       {statusInfo && (
                         <>
+                          {statusInfo.reliability && (
+                            <p className={`text-xs mb-3 ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`} role="status">
+                              Reliability (this server instance): {statusInfo.reliability.successes}/{statusInfo.reliability.requests} requests answered
+                              {statusInfo.reliability.success_rate != null ? ` (${Math.round(statusInfo.reliability.success_rate * 100)}% success, target 95%)` : ''}
+                              {statusInfo.reliability.busy ? ` · ${statusInfo.reliability.busy} busy` : ''}
+                            </p>
+                          )}
                           <ul className="space-y-1.5 mb-4">
                             {(statusInfo.models || []).map((m: any) => (
                               <li key={m.id} className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-xs ${theme === 'dark' ? 'border-zinc-800 bg-zinc-900/60' : 'border-zinc-200 bg-zinc-50'}`}>

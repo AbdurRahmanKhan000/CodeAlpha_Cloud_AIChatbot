@@ -181,6 +181,59 @@
         "What services do you offer?",
         "Security & compliance"
       ]
+    },
+    {
+      "id": "intent_identity",
+      "intent": "arkai_identity",
+      "triggers": [
+        "who are you",
+        "what is your name",
+        "whats your name",
+        "introduce yourself",
+        "tell me about yourself",
+        "are you chatgpt",
+        "are you gemini",
+        "are you nemotron",
+        "are you claude",
+        "are you llama",
+        "which model are you",
+        "what model are you",
+        "who made you",
+        "who created you"
+      ],
+      "regex_patterns": [
+        "^\\s*who are you\\b",
+        "^\\s*what('?s| is) your name\\b",
+        "\\bare you (chatgpt|gemini|nemotron|claude|llama|gpt)\\b",
+        "^\\s*(which|what) model are you\\b"
+      ],
+      "response": "I am **arkAI**, an orchestrated AI assistant. I route each question to the best available AI model and label every answer with the model that produced it — but I always present as arkAI. How can I help you today?",
+      "follow_up_suggestions": [
+        "What can you do?",
+        "What are your pricing plans?"
+      ]
+    },
+    {
+      "id": "intent_user_identity",
+      "intent": "user_identity",
+      "triggers": [
+        "who am i",
+        "what is my name",
+        "whats my name",
+        "do you know who i am",
+        "do you know my name",
+        "tell me who i am"
+      ],
+      "regex_patterns": [
+        "^\\s*who am i\\b",
+        "^\\s*what('?s| is) my name\\b",
+        "\\bdo you know (who i am|my name)\\b"
+      ],
+      "response": "I don't know your name yet — I only know what you tell me in this conversation. I'm **arkAI**, and I'm happy to help. If you'd like, tell me your name and I'll use it here.",
+      "follow_up_suggestions": [
+        "What can you do?",
+        "Hello"
+      ]
     }
   ]
 }

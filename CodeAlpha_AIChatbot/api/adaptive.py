@@ -22,7 +22,8 @@ from typing import Any, Dict, List, Tuple
 
 # ------------------------------------------------------------ circuit breaker
 _FAILS: Dict[str, Dict[str, Any]] = {}
-_BENCH_SECONDS = 180
+_BENCH_SECONDS = 90
+_QUOTA_BENCH_SECONDS = 45  # shared-quota 429s recover faster than dead routes
 _FAIL_THRESHOLD = 3
 _lock = threading.Lock()
 
@@ -35,12 +36,39 @@ def is_benched(model_id: str) -> bool:
         return rec.get("benched_until", 0) > time.time()
 
 
-def record_failure(model_id: str) -> None:
+def benched_remaining_s(model_id: str) -> float:
+    """Seconds until this model's bench expires (0 when not benched)."""
+    with _lock:
+        rec = _FAILS.get(model_id)
+        if not rec:
+            return 0.0
+        return max(0.0, rec.get("benched_until", 0) - time.time())
+
+
+_PERMANENT_GATEWAYS = set()
+
+
+def bench_gateway_permanent(gateway_id: str) -> None:
+    """401/402 house gateway (invalid key / no credit): provably permanent
+    for this instance. Its routes leave the cascade entirely instead of
+    consuming attempts on every request; fixing the env var redeploys and
+    resets this."""
+    with _lock:
+        _PERMANENT_GATEWAYS.add(gateway_id)
+
+
+def is_gateway_permanently_benched(gateway_id: str) -> bool:
+    with _lock:
+        return gateway_id in _PERMANENT_GATEWAYS
+
+
+def record_failure(model_id: str, reason: str = "") -> None:
     with _lock:
         rec = _FAILS.setdefault(model_id, {"fails": 0, "benched_until": 0})
         rec["fails"] = rec.get("fails", 0) + 1
         if rec["fails"] >= _FAIL_THRESHOLD:
-            rec["benched_until"] = time.time() + _BENCH_SECONDS
+            bench = _QUOTA_BENCH_SECONDS if "429" in (reason or "") else _BENCH_SECONDS
+            rec["benched_until"] = time.time() + bench
             rec["fails"] = 0
 
 
@@ -92,6 +120,16 @@ async def _kv_load_once() -> None:
             if raw:
                 parsed = json.loads(raw)
                 if isinstance(parsed, dict):
+                    rel = parsed.pop("__reliability__", None)
+                    if isinstance(rel, dict):
+                        with _lock:
+                            for k in ("requests", "successes", "busy", "pattern_successes"):
+                                _RELIABILITY[k] = int(rel.get(k) or 0)
+                            if isinstance(rel.get("gateways"), dict):
+                                _RELIABILITY["gateways"] = {
+                                    str(g): {"successes": int((v or {}).get("successes") or 0),
+                                             "failures": int((v or {}).get("failures") or 0)}
+                                    for g, v in rel["gateways"].items() if isinstance(v, dict)}
                     with _lock:
                         for k, v in parsed.items():
                             if isinstance(v, dict):
@@ -108,7 +146,7 @@ async def _kv_save() -> None:
     try:
         import httpx
         with _lock:
-            snapshot = json.dumps(_SCORES)
+            snapshot = json.dumps({**_SCORES, "__reliability__": _RELIABILITY})
         async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
             await client.post(f"{_KV_URL}/set/{_KV_KEY}",
                               headers={"Authorization": f"Bearer {_KV_TOKEN}"},
@@ -157,6 +195,52 @@ def apply_learning(intent: str, ordered_models: List[Dict[str, Any]]) -> List[Di
         keyed.append((idx - adj, idx, m))
     keyed.sort(key=lambda t: (t[0], t[1]))
     return [m for _, _, m in keyed]
+
+
+# ------------------------------------------------- reliability counters
+# Aggregate only (no prompts/answers): makes the owner's 95/100 success
+# target measurable in production via /api/status.
+_RELIABILITY: Dict[str, Any] = {"requests": 0, "successes": 0, "busy": 0,
+                                "pattern_successes": 0, "gateways": {}}
+
+
+def record_request_outcome(success: bool, gateway: str = "", pattern: bool = False) -> None:
+    with _lock:
+        _RELIABILITY["requests"] += 1
+        if pattern:
+            _RELIABILITY["pattern_successes"] += 1
+        if success:
+            _RELIABILITY["successes"] += 1
+        else:
+            _RELIABILITY["busy"] += 1
+        if gateway:
+            g = _RELIABILITY["gateways"].setdefault(
+                gateway, {"successes": 0, "failures": 0})
+            g["successes" if success else "failures"] += 1
+
+
+def record_gateway_attempt(gateway: str, success: bool) -> None:
+    if not gateway:
+        return
+    with _lock:
+        g = _RELIABILITY["gateways"].setdefault(
+            gateway, {"successes": 0, "failures": 0})
+        g["successes" if success else "failures"] += 1
+
+
+def reliability_snapshot() -> Dict[str, Any]:
+    with _lock:
+        req = _RELIABILITY["requests"]
+        return {
+            "requests": req,
+            "successes": _RELIABILITY["successes"],
+            "busy": _RELIABILITY["busy"],
+            "pattern_successes": _RELIABILITY["pattern_successes"],
+            "success_rate": round(_RELIABILITY["successes"] / req, 4) if req else None,
+            "target_success_rate": 0.95,
+            "gateways": {k: dict(v) for k, v in _RELIABILITY["gateways"].items()},
+            "kv_persistence": kv_configured(),
+        }
 
 
 def scoreboard_snapshot() -> Dict[str, Any]:

@@ -17,7 +17,8 @@
 const env = (globalThis as any).process?.env || {};
 
 // ------------------------------------------------------------ circuit breaker
-const BENCH_SECONDS = 180;
+const BENCH_SECONDS = 90;
+const QUOTA_BENCH_SECONDS = 45; // shared-quota 429s recover faster
 const FAIL_THRESHOLD = 3;
 const fails = new Map<string, { fails: number; benchedUntil: number }>();
 
@@ -26,11 +27,20 @@ export function isBenched(modelId: string): boolean {
   return !!rec && rec.benchedUntil > Date.now() / 1000;
 }
 
-export function recordFailure(modelId: string): void {
+export function benchedRemainingS(modelId: string): number {
+  const rec = fails.get(modelId);
+  return rec ? Math.max(0, rec.benchedUntil - Date.now() / 1000) : 0;
+}
+
+const permanentGateways = new Set<string>();
+export function benchGatewayPermanent(gatewayId: string): void { permanentGateways.add(gatewayId); }
+export function isGatewayPermanentlyBenched(gatewayId: string): boolean { return permanentGateways.has(gatewayId); }
+
+export function recordFailure(modelId: string, reason = ''): void {
   const rec = fails.get(modelId) || { fails: 0, benchedUntil: 0 };
   rec.fails += 1;
   if (rec.fails >= FAIL_THRESHOLD) {
-    rec.benchedUntil = Date.now() / 1000 + BENCH_SECONDS;
+    rec.benchedUntil = Date.now() / 1000 + (reason.includes('429') ? QUOTA_BENCH_SECONDS : BENCH_SECONDS);
     rec.fails = 0;
   }
   fails.set(modelId, rec);
@@ -119,6 +129,28 @@ export function applyLearning<T extends { id: string }>(intent: string, orderedM
     .map((m, idx) => ({ k: idx - (winrate(intent, m.id) - 0.5) * 2 * 1.2, idx, m }))
     .sort((a, b) => a.k - b.k || a.idx - b.idx)
     .map(t => t.m);
+}
+
+// Reliability counters (aggregate only): 95/100 target measurement.
+const reliability = { requests: 0, successes: 0, busy: 0, patternSuccesses: 0,
+  gateways: {} as Record<string, { successes: number; failures: number }> };
+export function recordRequestOutcome(success: boolean, gateway = '', pattern = false): void {
+  reliability.requests += 1;
+  if (pattern) reliability.patternSuccesses += 1;
+  if (success) reliability.successes += 1; else reliability.busy += 1;
+  if (gateway) recordGatewayAttempt(gateway, success);
+}
+export function recordGatewayAttempt(gateway: string, success: boolean): void {
+  if (!gateway) return;
+  const g = reliability.gateways[gateway] || { successes: 0, failures: 0 };
+  if (success) g.successes += 1; else g.failures += 1;
+  reliability.gateways[gateway] = g;
+}
+export function reliabilitySnapshot() {
+  return { requests: reliability.requests, successes: reliability.successes,
+    busy: reliability.busy, pattern_successes: reliability.patternSuccesses,
+    success_rate: reliability.requests ? Math.round(reliability.successes / reliability.requests * 10000) / 10000 : null,
+    target_success_rate: 0.95, gateways: reliability.gateways, kv_persistence: kvConfigured() };
 }
 
 export function scoreboardSnapshot(): { entries: number; scores: Record<string, ScoreRec>; kv_persistence: boolean } {

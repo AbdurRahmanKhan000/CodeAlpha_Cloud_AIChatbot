@@ -4,7 +4,7 @@
 
 ### One chatbot. Many AI brains. **Zero API key needed.**
 
-[![Version](https://img.shields.io/badge/version-6.0.0-indigo)](https://github.com/AbdurRahmanKhan000/CodeAlpha_Cloud_AIChatbot)
+[![Version](https://img.shields.io/badge/version-6.0.1-indigo)](https://github.com/AbdurRahmanKhan000/CodeAlpha_Cloud_AIChatbot)
 [![Models](https://img.shields.io/badge/free%20models-4%20pruned%20routes%20%C2%B7%20HF%20booster-success)](https://github.com/AbdurRahmanKhan000/CodeAlpha_Cloud_AIChatbot)
 [![API Key](https://img.shields.io/badge/API%20key-NOT%20required-brightgreen)](https://github.com/AbdurRahmanKhan000/CodeAlpha_Cloud_AIChatbot)
 [![Routing](https://img.shields.io/badge/routing-%3C2ms%20heuristic-orange)](https://github.com/AbdurRahmanKhan000/CodeAlpha_Cloud_AIChatbot)
@@ -157,3 +157,14 @@ Deployed on **Vercel** as two services from `vercel.json`: the Vite app at the r
 *Many models. One conversation. No keys, no lock-in, no dead ends.*
 
 </div>
+
+## Reliability: the 95/100 target (v6.0.1)
+
+"All models are busy" must stay under 5 in 100 attempts. How arkAI is built for that:
+
+- **Quota-conserving order:** anonymous free routes are tried first (a 7s first-token deadline abandons stalls); dedicated booster quota is the guaranteed rescue attempted before any busy message, so small daily booster caps are not spent on questions free routes could answer.
+- **Full cascade, always:** benched routes are half-open probed (earliest cooling first), never dropped; busy is declared only after every configured route was attempted plus one bounded second cascade. A house gateway with an invalid key / no credit (401/402) is benched for the instance and does not count as a genuine attempt.
+- **Measured, not promised:** `/api/status` reports aggregate reliability counters (requests, successes, busy, per-gateway outcomes, success rate vs the 95% target; no prompt data), also shown in Settings → About.
+- **Quota protection:** answers are capped (`max_tokens` 2048), context is trimmed to the last 12 turns, and identity/FAQ pattern answers never burn model quota.
+
+Dedicated daily capacity the owner can add (env var names only; set values in Vercel, never in code): a free Groq key (`ARKAI_GROQ_API_KEY`, roughly 100 requests/day/model on the free tier) is the best first booster; a valid OpenRouter key (`OPENROUTER_API_KEY`, free models roughly 50/day, 1000/day after $10 lifetime credits); `ARKAI_HF_TOKEN` with Hugging Face Inference Providers credit; `ARKAI_LLM7_API_KEY` for dedicated LLM7 quota. Anonymous Pollinations/LLM7 quotas are shared and can be exhausted for hours — code cannot create quota, which is why at least one booster is recommended for a sustained 95/100.

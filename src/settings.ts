@@ -27,9 +27,9 @@ export interface UserSettings {
 }
 
 export const SYSTEM_PRESETS: Record<string, string> = {
-  developer: 'You are arkAI, an ultra-capable, professional, and intelligent commercial AI assistant. Provide rich, thorough, and highly articulate answers. When generating code, always provide complete, production-grade files with clean styling, responsive layout, and step-by-step instructions. Never give truncated or overly brief responses.',
-  concise: 'You are arkAI, an ultra-capable commercial AI assistant. Keep responses direct, structured, articulate, and to the point. Format code snippets with markdown syntax.',
-  support: 'You are arkAI Enterprise Customer Support. Be courteous, empathetic, structured, and guide the user through operational troubleshooting.',
+  developer: 'You are arkAI, an ultra-capable, professional, and intelligent commercial AI assistant. Always present yourself as arkAI; never claim to be Nemotron, ChatGPT, Gemini, Claude, Llama, or any other model or company. Provide rich, thorough, and highly articulate answers. When generating code, always provide complete, production-grade files with clean styling, responsive layout, and step-by-step instructions. Never give truncated or overly brief responses.',
+  concise: 'You are arkAI, an ultra-capable commercial AI assistant. Always present yourself as arkAI; never claim to be another model or company. Keep responses direct, structured, articulate, and to the point. Format code snippets with markdown syntax.',
+  support: 'You are arkAI Enterprise Customer Support. Always present yourself as arkAI; never claim to be another model or company. Be courteous, empathetic, structured, and guide the user through operational troubleshooting.',
 };
 
 export const DEFAULT_SETTINGS: UserSettings = {
@@ -202,4 +202,17 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/** Snapshot of an answer kept when Regenerate finds every other model busy.
+ * The restored label fields must be exactly the model that produced the
+ * kept text — never the model that was merely attempted (owner screenshot
+ * 2026-12-25: Nemotron text labelled GPT-OSS). */
+export interface KeptAnswer {
+  content: string; modelUsed?: string; modelName?: string; modelBadge?: string;
+  gatewayName?: string; source?: string; intent?: string; triedModels?: string[];
+  nextModel?: string | null; totalLatencyMs?: number;
+}
+export function restoreKeptAnswer<T extends KeptAnswer>(prev: T, notice: string): T & { isStreaming: boolean; notice: string } {
+  return { ...prev, isStreaming: false, notice };
 }

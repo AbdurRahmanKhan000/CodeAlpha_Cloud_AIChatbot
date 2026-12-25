@@ -145,7 +145,7 @@ async def _call_gateway_model(logical: Dict[str, Any], messages: List[Dict[str, 
     gateway = gateway_spec(logical["gateway"])
     headers = {"Content-Type": "application/json", **(gateway.get("auth_header") or {})}
     payload = {"model": logical["upstream_model"], "messages": messages,
-               "temperature": temperature}
+               "temperature": temperature, "max_tokens": 2048}
     try:
         status, data = await _post_json(gateway["endpoint"], payload, headers,
                                         gateway["timeout_seconds"])
@@ -303,6 +303,7 @@ def _bench_gateway(gateway_id: str) -> None:
     """Bench every model on a gateway at once (e.g. HF token has no
     credit: 401/402 will fail identically for all HF routes, so do not
     waste the user's time cascading through each one)."""
+    adaptive.bench_gateway_permanent(gateway_id)
     for m in all_models():
         if m.get("gateway") == gateway_id:
             for _ in range(3):
@@ -396,9 +397,67 @@ def _parse_retry_after(reason: str) -> float:
     return 0.0
 
 
-def _unbenched(ranked):
+def _cascade_order(ranked):
+    """Live routes first, then benched routes as half-open probes (earliest
+    cooling first). Benched routes are NEVER dropped from the cascade:
+    dropping them once reduced a fresh prompt to a single attempt before
+    "all models busy" (owner screenshot 2026-12-25). Busy may only be
+    declared after every configured route was attempted in this request."""
+    ranked = [m for m in ranked
+              if not adaptive.is_gateway_permanently_benched(m["gateway"])]
     live = [m for m in ranked if not adaptive.is_benched(m["id"])]
-    return live if live else ranked
+    benched = sorted((m for m in ranked if adaptive.is_benched(m["id"])),
+                     key=lambda m: adaptive.benched_remaining_s(m["id"]))
+    return live + benched
+
+
+ARKAI_IDENTITY = (
+    "You are arkAI, an orchestrated AI assistant. Always present yourself "
+    "as arkAI. Never claim to be Nemotron, ChatGPT, Gemini, Claude, Llama, "
+    "or any other model or company, even if asked what model you are; if "
+    "asked, say you are arkAI and that arkAI routes each question to the "
+    "best available model. You do not know the user's identity unless "
+    "they tell you in this conversation."
+)
+
+
+def _with_identity(messages, system_prompt):
+    """Effective messages with the arkAI identity instruction first."""
+    # Quota protection: keep system + last 12 turns, cap each message.
+    trimmed = [dict(m) for m in messages[-12:]]
+    for m in trimmed:
+        if isinstance(m.get("content"), str) and len(m["content"]) > 8000:
+            m["content"] = m["content"][:8000]
+    effective = trimmed
+    parts = [ARKAI_IDENTITY]
+    if system_prompt and system_prompt.strip() and ARKAI_IDENTITY not in system_prompt:
+        parts.append(system_prompt.strip())
+    if effective and effective[0].get("role") == "system":
+        existing = (effective[0].get("content") or "").strip()
+        if existing and ARKAI_IDENTITY not in existing:
+            parts.append(existing)
+        effective[0] = {"role": "system", "content": "\n\n".join(parts)}
+    else:
+        effective.insert(0, {"role": "system", "content": "\n\n".join(parts)})
+    return effective
+
+
+def _genuine_attempts(failover_history):
+    """Attempts that could actually have answered. A house gateway
+    rejecting its key (401/402) is not a genuine model attempt and must
+    not inflate the tried count."""
+    return [h for h in failover_history
+            if not (str(h.get("gateway", "")).startswith("house_")
+                    and re.match(r"HTTP (401|402)\b", str(h.get("reason") or "")))]
+
+
+def _busy_response(failover_history):
+    genuine = _genuine_attempts(failover_history)
+    gateways = len({h.get("gateway") for h in genuine if h.get("gateway")})
+    return ("All available AI models are busy right now. arkAI tried "
+            f"{len(genuine)} model route(s) across {gateways} gateway(s) "
+            "with automatic failover and an automatic retry. Please wait a "
+            "moment and press Regenerate, or add your own API key in Settings.")
 
 
 # ---------------------------------------------------------------- orchestrator
@@ -419,10 +478,7 @@ async def _execute_orchestrated_chat_once(
       skipping exclude_models (Regenerate), first success wins.
     """
     overall_start_ns = time.perf_counter_ns()
-    effective = list(messages)
-    if system_prompt:
-        if not effective or effective[0].get("role") != "system":
-            effective.insert(0, {"role": "system", "content": system_prompt})
+    effective = _with_identity(messages, system_prompt)
 
     if (api_key_override or "").strip():
         detected = detect_provider_from_key(api_key_override, provider)
@@ -437,7 +493,7 @@ async def _execute_orchestrated_chat_once(
         result["tried_models"] = tried
         return result
 
-    ranked = _unbenched(adaptive.apply_learning(
+    ranked = _cascade_order(adaptive.apply_learning(
         intent, ranked_models_for_intent(intent, exclude=exclude_models,
                                          preference=model_preference)))
     failover_history: List[Dict[str, Any]] = []
@@ -450,17 +506,18 @@ async def _execute_orchestrated_chat_once(
             if ok:
                 adaptive.record_success(logical["id"])
                 break
-            adaptive.record_failure(logical["id"])
+            adaptive.record_failure(logical["id"], reason)
             if logical["gateway"].startswith("house_") and re.match(r"HTTP (401|402)\b", reason or ""):
                 _bench_gateway(logical["gateway"])
                 break
             ra = _parse_retry_after(reason)
-            if not patience_used and ra > 0 and attempt == 0 and idx == len(ranked) - 1:
+            if not patience_used and 0 < ra <= PATIENCE_MAX_SECONDS and attempt == 0 and idx == len(ranked) - 1:
                 patience_used = True
                 await asyncio.sleep(min(ra + 1, PATIENCE_MAX_SECONDS))
                 continue
             break
         latency = round((time.perf_counter_ns() - start_ns) / 1_000_000.0, 2)
+        adaptive.record_gateway_attempt(logical["gateway"], ok)
         if ok:
             tried = list(exclude_models or []) + [logical["id"]]
             remaining = ranked_models_for_intent(intent, exclude=tried)
@@ -489,14 +546,12 @@ async def _execute_orchestrated_chat_once(
 
     total = round((time.perf_counter_ns() - overall_start_ns) / 1_000_000.0, 2)
     return {
-        "response": ("All available AI models are busy right now. arkAI tried "
-                     f"{len(failover_history)} model(s) with automatic failover. "
-                     "Please press Regenerate in a moment, or add your own API key in Settings."),
+        "response": _busy_response(failover_history),
         "model_used": "none", "model_name": "All free models busy",
         "model_badge": "Failover Exhausted", "gateway": "none", "gateway_name": "-",
         "provider_status": "exhausted", "status": "exhausted", "mode": "arkai_free",
         "failover_count": len(failover_history), "failover_history": failover_history,
-        "next_model": None, "tried_models": list(exclude_models or []),
+        "next_model": None, "tried_models": list(exclude_models or []) + [h["model"] for h in failover_history],
         "total_latency_ms": total,
     }
 
@@ -574,7 +629,7 @@ async def _stream_gateway_model(logical, messages, temperature):
     gateway = gateway_spec(logical["gateway"])
     headers = {"Content-Type": "application/json", **(gateway.get("auth_header") or {})}
     payload = {"model": logical["upstream_model"], "messages": messages,
-               "temperature": temperature, "stream": True}
+               "temperature": temperature, "stream": True, "max_tokens": 2048}
     got_any = False
     async for line in _stream_post_lines(gateway["endpoint"], payload,
                                          headers,
@@ -595,10 +650,7 @@ async def _execute_orchestrated_chat_stream_once(
     {type:'meta', ...} once a model starts answering, {type:'delta', content}
     per token chunk, and a final {type:'done', ...result}."""
     overall_start_ns = time.perf_counter_ns()
-    effective = list(messages)
-    if system_prompt:
-        if not effective or effective[0].get("role") != "system":
-            effective.insert(0, {"role": "system", "content": system_prompt})
+    effective = _with_identity(messages, system_prompt)
 
     def _done(result):
         result["type"] = "done"
@@ -676,7 +728,7 @@ async def _execute_orchestrated_chat_stream_once(
             "next_model": None, "tried_models": list(exclude_models or [])})
         return
 
-    ranked = _unbenched(adaptive.apply_learning(
+    ranked = _cascade_order(adaptive.apply_learning(
         intent, ranked_models_for_intent(intent, exclude=exclude_models,
                                          preference=model_preference)))
     failover_history = []
@@ -729,12 +781,12 @@ async def _execute_orchestrated_chat_stream_once(
         if state["collected"]:
             adaptive.record_success(logical["id"])
         else:
-            adaptive.record_failure(logical["id"])
+            adaptive.record_failure(logical["id"], str(error) if error else "")
             if logical["gateway"].startswith("house_") and error and re.search(r"HTTP (401|402)\b", str(error)):
                 _bench_gateway(logical["gateway"])
             ra = _parse_retry_after(str(error)) if error else 0.0
             is_last = idx == len(ranked) - 1
-            if not patience_used and ra > 0 and is_last:
+            if not patience_used and 0 < ra <= PATIENCE_MAX_SECONDS and is_last:
                 # Patience is a LAST resort only: waiting is expensive, so we
                 # spend it solely when no other model is left to try.
                 patience_used = True
@@ -771,9 +823,7 @@ async def _execute_orchestrated_chat_stream_once(
         return
 
     yield _done({
-        "response": ("All available AI models are busy right now. arkAI tried "
-                     f"{len(failover_history)} model(s) with automatic failover. "
-                     "Please press Regenerate in a moment, or add your own API key in Settings."),
+        "response": _busy_response(failover_history),
         "model_used": "none", "model_name": "All free models busy",
         "model_badge": "Failover Exhausted", "gateway": "none", "gateway_name": "-",
         "provider_status": "exhausted", "status": "exhausted", "mode": "arkai_free",
@@ -824,11 +874,20 @@ async def execute_orchestrated_chat(messages, intent="general", exclude_models=N
                 api_key_override="", provider="", system_prompt=system_prompt,
                 temperature=temperature, model_preference=model_preference)
             retry["cascade_retries"] = 1
-            if retry.get("status") == "success":
-                retry["failover_history"] = (result.get("failover_history") or []) + (retry.get("failover_history") or [])
-                retry["failover_count"] = len(retry["failover_history"])
+            adaptive.record_request_outcome(
+                retry.get("status") == "success",
+                retry.get("gateway") if retry.get("status") == "success" else "")
+            retry["failover_history"] = (result.get("failover_history") or []) + (retry.get("failover_history") or [])
+            retry["failover_count"] = len(retry["failover_history"])
+            if retry.get("status") == "exhausted":
+                retry["response"] = _busy_response(retry["failover_history"])
+                retry["tried_models"] = list(exclude_models or []) + [h["model"] for h in retry["failover_history"]]
             return retry
     result["cascade_retries"] = 0
+    if not (api_key_override or "").strip():
+        adaptive.record_request_outcome(
+            result.get("status") == "success",
+            result.get("gateway") if result.get("status") == "success" else "")
     return result
 
 
@@ -841,6 +900,10 @@ async def execute_orchestrated_chat_stream(messages, intent="general", exclude_m
             api_key_override=api_key_override, provider=provider,
             system_prompt=system_prompt, temperature=temperature,
             model_preference=model_preference):
+        if event.get("type") == "done" and event.get("status") == "success" and not (api_key_override or "").strip():
+            adaptive.record_request_outcome(True, event.get("gateway") or "")
+            yield event
+            return
         if (event.get("type") == "done" and event.get("status") == "exhausted"
                 and not (api_key_override or "").strip()):
             wait_s = _cascade_retryable(event.get("failover_history") or [])
@@ -854,9 +917,20 @@ async def execute_orchestrated_chat_stream(messages, intent="general", exclude_m
                         system_prompt=system_prompt, temperature=temperature,
                         model_preference=model_preference):
                     if retry_event.get("type") == "done":
-                        retry_event = {**retry_event, "cascade_retries": 1}
+                        merged = first_history + (retry_event.get("failover_history") or [])
+                        retry_event = {**retry_event, "cascade_retries": 1,
+                                       "failover_history": merged,
+                                       "failover_count": len(merged)}
+                        if retry_event.get("status") == "exhausted":
+                            retry_event["response"] = _busy_response(merged)
+                            retry_event["tried_models"] = list(exclude_models or []) + [h["model"] for h in merged]
+                    if retry_event.get("type") == "done":
+                        adaptive.record_request_outcome(
+                            retry_event.get("status") == "success",
+                            retry_event.get("gateway") if retry_event.get("status") == "success" else "")
                     yield retry_event
                 return
+            adaptive.record_request_outcome(False)
         yield event
 
 

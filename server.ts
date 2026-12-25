@@ -11,7 +11,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { executeOrchestratedChat, executeOrchestratedChatStream, classifyPromptIntent, rankedModelsForIntent, MODEL_CATALOG, FREE_GATEWAYS, detectProviderFromKey, allModels, boosterStatus, gatewaySpec, testOwnKey } from './src/orchestrator.ts';
-import { recordFeedback, scoreboardSnapshot, breakerSnapshot } from './src/adaptive.ts';
+import { recordFeedback, scoreboardSnapshot, reliabilitySnapshot, recordRequestOutcome, breakerSnapshot } from './src/adaptive.ts';
 export { detectProviderFromKey };
 
 dotenv.config();
@@ -251,7 +251,7 @@ app.get('/api/health', (req: Request, res: Response) => {
   res.json({
     status: 'operational',
     engine: 'arkAI Orchestrated Chatbot',
-    version: '6.0.0',
+    version: '6.0.1',
     api_key_required: false,
     gateways: Object.keys(FREE_GATEWAYS),
     models_count: allModels().length,
@@ -283,9 +283,9 @@ function modelStatusList() {
 // Safe public status for Settings > About (env var names only, never values)
 app.get('/api/status', (req: Request, res: Response) => {
   const models = modelStatusList();
-  res.json({ status: 'operational', version: '6.0.0', api_key_required: false,
+  res.json({ status: 'operational', version: '6.0.1', api_key_required: false,
     models_count: models.length, models, boosters: boosterStatus(),
-    learning: scoreboardSnapshot() });
+    learning: scoreboardSnapshot(), reliability: reliabilitySnapshot() });
 });
 
 // Validate a user's own key (never stored or logged)
@@ -343,6 +343,7 @@ async function handleChat(req: Request, res: Response, forceRegenerate = false) 
   if (!forceRegenerate && !ownKey && body.mode !== 'ai_only') {
     const match = matchIntent(userQuery, body.fuzzy_threshold || 85.0);
     if (match.matched) {
+      recordRequestOutcome(true, 'local-pattern', true);
       const elapsedMs = Number(process.hrtime.bigint() - start) / 1_000_000;
       res.setHeader('X-Engine-Source', 'pattern');
       return res.json({
@@ -389,6 +390,7 @@ async function handleChat(req: Request, res: Response, forceRegenerate = false) 
     if (!forceRegenerate && !ownKey && body.mode !== 'ai_only') {
       const match = matchIntent(userQuery, body.fuzzy_threshold || 85.0);
       if (match.matched) {
+        recordRequestOutcome(true, 'local-pattern', true);
         send({ type: 'meta', model_used: 'arkai/local-pattern-engine', model_name: 'arkAI Local Pattern Engine', model_badge: 'Instant · On-device', gateway: 'local', gateway_name: 'Local Pattern Engine', mode: 'arkai_free', source: 'pattern' });
         send({ type: 'delta', content: match.response });
         send({ type: 'done', status: 'success', source: 'pattern', response: match.response, intent: match.intent, confidence: match.confidence, model_used: 'arkai/local-pattern-engine', model_name: 'arkAI Local Pattern Engine', model_badge: 'Instant · On-device', gateway: 'local', gateway_name: 'Local Pattern Engine', mode: 'arkai_free', total_latency_ms: Math.round(Number(process.hrtime.bigint() - start) / 1_000_000 * 100) / 100, next_model: classifyPromptIntent(userQuery).assignedModel, tried_models: ['arkai/local-pattern-engine'] });
