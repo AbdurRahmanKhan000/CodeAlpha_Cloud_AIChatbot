@@ -45,7 +45,7 @@ class TestArkAIOrchestrator(unittest.TestCase):
     def test_code_routing(self):
         cat, model, _ = classify_prompt_intent("Debug this python function, it throws a traceback")
         self.assertEqual(cat, "code")
-        self.assertEqual(model, "llm7/deepseek-v4-flash")
+        self.assertEqual(model, "pollinations/gpt-oss-20b")
 
     def test_math_logic_routing(self):
         cat, model, _ = classify_prompt_intent("Calculate the derivative and solve this equation step by step")
@@ -55,7 +55,7 @@ class TestArkAIOrchestrator(unittest.TestCase):
     def test_creative_routing(self):
         cat, model, _ = classify_prompt_intent("Write an essay and a poem about the sea")
         self.assertEqual(cat, "creative")
-        self.assertEqual(model, "llm7/glm-5.3-flash")
+        self.assertEqual(model, "pollinations/gpt-oss-20b")
 
     def test_general_default_routing(self):
         cat, model, _ = classify_prompt_intent("What is the capital of France?")

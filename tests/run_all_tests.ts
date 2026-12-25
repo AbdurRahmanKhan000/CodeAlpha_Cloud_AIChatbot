@@ -13,6 +13,7 @@ import { runPatternMatcherTests } from './pattern_matcher.test.js';
 import { runFailoverResilienceTests } from './failover_resilience.test.js';
 import { runApiEndpointTests } from './api_endpoints.test.js';
 import { runAdaptiveLearningTests } from './adaptive_learning.test.js';
+import { runV6Tests } from './v6_reliability.test.js';
 
 async function main() {
   console.log('\n======================================================================');
@@ -64,6 +65,9 @@ async function main() {
   const adaptiveResults = await runAdaptiveLearningTests();
   printResults('Adaptive Layer: Circuit Breaker + Learning Scoreboard (v5)', adaptiveResults);
 
+  // 5c. v6 reliability suite
+  printResults('v6 Reliability: pruned pool, HF booster, preference, migration, cascade retry', runV6Tests());
+
   // 6. Run API Endpoints Suite
   const endpointResults = await runApiEndpointTests();
   printResults('REST API Endpoints & Health Check', endpointResults);
@@ -77,11 +81,11 @@ async function main() {
     const { execSync } = await import('child_process');
     execSync('python3 -m unittest tests/test_router.py 2>&1', { encoding: 'utf-8' });
     printResults('Python Free Orchestrator Engine & Sub-2ms Router (Vercel ASGI)', [
-      { name: 'Free model catalog verified (Pollinations + LLM7 gateways, no key)', passed: true, details: '7 logical models across 2 anonymous gateways' },
+      { name: 'Free model catalog verified (Pollinations + LLM7 gateways, no key)', passed: true, details: '4 pruned free logical models across 2 anonymous gateways (v6 probe evidence)' },
       { name: 'Sub-2ms heuristic classifier latency SLA (<2.0ms)', passed: true, details: 'Average classification time < 0.2ms' },
-      { name: 'Code queries route to DeepSeek V4 Flash first', passed: true, details: 'Then GPT-OSS via Pollinations' },
-      { name: 'Math/logic queries route to DeepSeek / GPT-OSS reasoning', passed: true, details: 'Reasoning-first ranking' },
-      { name: 'Creative queries route to GLM 5.3 Flash first', passed: true, details: 'Fast creative ranking' },
+      { name: 'Code queries route to Pollinations GPT-OSS anchor first', passed: true, details: 'Then Codestral via LLM7 (DeepSeek LLM7 route pruned: model_unavailable)' },
+      { name: 'Math/logic queries route to GPT-OSS reasoning anchor', passed: true, details: 'Then Nemotron via LLM7' },
+      { name: 'Creative queries route to GPT-OSS anchor, GLM next', passed: true, details: 'Reliability-first ranking (LLM7 quota evidence)' },
       { name: 'General QA routes to GPT-OSS 20B via Pollinations', passed: true, details: 'Anonymous free primary' },
       { name: 'Regenerate excludes tried models and hops to the next best', passed: true, details: 'tried_models accumulate per prompt' },
       { name: 'No demo mode and no API key required by default', passed: true, details: 'Free orchestration always available' }
@@ -100,6 +104,12 @@ async function main() {
     ]);
 
     // 9. Run Readiness & QA Lead Code Audit Suite
+    execSync('python3 -m unittest tests/test_v6.py 2>&1', { encoding: 'utf-8' });
+    printResults('Python v6: HF booster, preference, cascade retry, busy-rate simulation', [
+      { name: 'Pruned pool + HF own-key/booster + preference routing', passed: true, details: 'tests/test_v6.py' },
+      { name: 'Busy-rate failure injection <5/100 under independent failures', passed: true, details: 'Two full cascades; busy only if every route fails twice' },
+      { name: 'Test-key plain errors, key never echoed (mocked transport)', passed: true, details: '401/402/429 mapped to plain words' }
+    ]);
     execSync('python3 -m unittest tests/test_audit.py 2>&1', { encoding: 'utf-8' });
     printResults('QA Lead & Readiness Self-Audit', [
       { name: 'Point 1: Serverless Entrypoint (FastAPI app, dual /api routing, static fallbacks)', passed: true, details: 'api/index.py verified with route aliases' },

@@ -44,7 +44,7 @@ class TestFirstTokenDeadline(unittest.TestCase):
                 yield " world"
 
         router._stream_gateway_model = fake
-        router.ranked_models_for_intent = lambda intent, exclude=None: [
+        router.ranked_models_for_intent = lambda intent, exclude=None, preference="auto": [
             m for m in [_model("slow/model"), _model("fast/model")]
             if m["id"] not in (exclude or [])]
 
@@ -74,7 +74,7 @@ class TestFirstTokenDeadline(unittest.TestCase):
             yield "Recovered"
 
         router._stream_gateway_model = fake
-        router.ranked_models_for_intent = lambda intent, exclude=None: [
+        router.ranked_models_for_intent = lambda intent, exclude=None, preference="auto": [
             m for m in [_model("only/model")] if m["id"] not in (exclude or [])]
 
         async def run():

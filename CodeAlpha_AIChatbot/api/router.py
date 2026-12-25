@@ -29,15 +29,15 @@ import urllib.error
 try:
     from api.config import (
         FREE_GATEWAYS, MODEL_CATALOG, MODEL_REGISTRY, INTENT_RANKINGS,
-        OWN_KEY_PROVIDERS, ranked_models_for_intent, detect_provider_from_key,
-        gateway_spec,
+        OWN_KEY_PROVIDERS, OWN_KEY_MODELS_URLS, ranked_models_for_intent,
+        detect_provider_from_key, gateway_spec, all_models,
     )
     from api import adaptive
 except ImportError:
     from config import (
         FREE_GATEWAYS, MODEL_CATALOG, MODEL_REGISTRY, INTENT_RANKINGS,
-        OWN_KEY_PROVIDERS, ranked_models_for_intent, detect_provider_from_key,
-        gateway_spec,
+        OWN_KEY_PROVIDERS, OWN_KEY_MODELS_URLS, ranked_models_for_intent,
+        detect_provider_from_key, gateway_spec, all_models,
     )
     import adaptive
 
@@ -163,6 +163,152 @@ async def _call_gateway_model(logical: Dict[str, Any], messages: List[Dict[str, 
     return True, content, ""
 
 
+# ------------------------------------------------- own-key validation
+import hashlib as _hashlib
+_models_cache: Dict[str, Any] = {}
+
+
+def _sanitize(text: str, key: str = "") -> str:
+    out = str(text or "")
+    if key:
+        out = out.replace(key, "[key hidden]")
+    return out[:220]
+
+
+async def _get_json(url: str, headers: Dict[str, str], timeout_seconds: float = 10.0):
+    if httpx is not None:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds), trust_env=False) as client:
+            resp = await client.get(url, headers=headers)
+            try:
+                return resp.status_code, resp.json()
+            except Exception:
+                return resp.status_code, {"raw": resp.text[:300]}
+
+    def _sync():
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_seconds) as r:
+                return r.status, json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as he:
+            body = he.read().decode("utf-8", errors="replace") if he.fp else ""
+            try:
+                return he.code, json.loads(body)
+            except Exception:
+                return he.code, {"raw": body[:300]}
+        except Exception as e:
+            return 0, {"error": str(e)}
+
+    return await asyncio.to_thread(_sync)
+
+
+def _provider_auth_headers(provider: str, api_key: str) -> Dict[str, str]:
+    if provider == "claude":
+        return {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+    return {"Authorization": f"Bearer {api_key}"}
+
+
+async def resolve_own_key_models(provider: str, api_key: str) -> List[str]:
+    """Preferred models for this provider, filtered to what the user's
+    account actually lists via its /models endpoint (cached 10 min per
+    key fingerprint; the key itself is never stored or logged).
+    Falls back to the built-in preferred list on any error."""
+    spec = OWN_KEY_PROVIDERS[provider]
+    preferred = list(spec["models"])
+    url = OWN_KEY_MODELS_URLS.get(provider) or ""
+    if not url or not api_key:
+        return preferred
+    cache_key = provider + ":" + _hashlib.sha256(api_key.encode()).hexdigest()[:12]
+    hit = _models_cache.get(cache_key)
+    if hit and time.time() - hit[0] < 600:
+        return list(hit[1])
+    try:
+        status, data = await _get_json(url, _provider_auth_headers(provider, api_key), 8.0)
+    except Exception:
+        return preferred
+    if status != 200 or not isinstance(data, dict):
+        return preferred
+    available = [str(m.get("id")) for m in (data.get("data") or []) if isinstance(m, dict) and m.get("id")]
+    if not available:
+        return preferred
+    usable = [m for m in preferred if m in available]
+    result = usable if usable else preferred
+    _models_cache[cache_key] = (time.time(), result)
+    return list(result)
+
+
+def _plain_key_error(provider_name: str, status: int, detail: str = "") -> str:
+    if status in (401, 403):
+        return f"{provider_name} rejected this key (HTTP {status}). Check that the key is correct, active, and for {provider_name}."
+    if status == 402:
+        return f"{provider_name} says this account has no credit left (HTTP 402). Add credit or use arkAI Models (free) in Settings."
+    if status == 429:
+        return f"{provider_name} rate-limited this key (HTTP 429). Wait a little, then test again."
+    if status == 0:
+        return f"Could not reach {provider_name} to test the key. Check your connection and try again."
+    return f"{provider_name} returned HTTP {status} while testing the key." + (f" {detail}" if detail else "")
+
+
+async def test_own_key(api_key: str, provider: str = "") -> Dict[str, Any]:
+    """Validate a user's own key with the smallest possible call.
+    Returns plain-words result; never echoes or logs the key."""
+    key = (api_key or "").strip()
+    detected = detect_provider_from_key(key, provider)
+    spec = OWN_KEY_PROVIDERS[detected]
+    if not key:
+        return {"ok": False, "provider": detected, "provider_name": spec["name"],
+                "model": None, "message": "Paste an API key first, then test the connection."}
+    try:
+        if detected == "huggingface":
+            # HF catalogue is public, so validate with a tiny chat call;
+            # this also proves the account has Inference Providers credit.
+            status, data = await _post_json(
+                spec["endpoint"],
+                {"model": spec["models"][0],
+                 "messages": [{"role": "user", "content": "Reply with exactly: OK"}],
+                 "max_tokens": 8, "temperature": 0},
+                {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}, 30.0)
+            if status == 200 and _extract_openai_content(data):
+                return {"ok": True, "provider": detected, "provider_name": spec["name"],
+                        "model": spec["models"][0],
+                        "message": f"Connected to {spec['name']}. arkAI will use {spec['models'][0]} first."}
+            detail = ""
+            if isinstance(data, dict):
+                e = data.get("error")
+                detail = _sanitize(str(e.get("message") if isinstance(e, dict) else (e or "")), key)
+            return {"ok": False, "provider": detected, "provider_name": spec["name"],
+                    "model": None, "message": _plain_key_error(spec["name"], status, detail)}
+        url = OWN_KEY_MODELS_URLS.get(detected) or ""
+        status, data = await _get_json(url, _provider_auth_headers(detected, key), 12.0)
+        if status == 200 and isinstance(data, dict):
+            available = [str(m.get("id")) for m in (data.get("data") or []) if isinstance(m, dict) and m.get("id")]
+            usable = [m for m in spec["models"] if m in available]
+            model = usable[0] if usable else (spec["models"][0] if spec["models"] else None)
+            note = "" if usable else " Your account did not list arkAI's preferred models, so arkAI will try them in order and report clearly if one is unavailable."
+            return {"ok": True, "provider": detected, "provider_name": spec["name"],
+                    "model": model,
+                    "message": f"Connected to {spec['name']}. arkAI will use {model} first.{note}"}
+        detail = ""
+        if isinstance(data, dict):
+            e = data.get("error")
+            detail = _sanitize(str(e.get("message") if isinstance(e, dict) else (e or "")), key)
+        return {"ok": False, "provider": detected, "provider_name": spec["name"],
+                "model": None, "message": _plain_key_error(spec["name"], status, detail)}
+    except Exception as e:
+        return {"ok": False, "provider": detected, "provider_name": spec["name"],
+                "model": None,
+                "message": f"Could not reach {spec['name']} to test the key ({_sanitize(str(e), key)}). Try again in a moment."}
+
+
+def _bench_gateway(gateway_id: str) -> None:
+    """Bench every model on a gateway at once (e.g. HF token has no
+    credit: 401/402 will fail identically for all HF routes, so do not
+    waste the user's time cascading through each one)."""
+    for m in all_models():
+        if m.get("gateway") == gateway_id:
+            for _ in range(3):
+                adaptive.record_failure(m["id"])
+
+
 async def _call_own_key(provider: str, api_key: str, messages: List[Dict[str, str]],
                         temperature: float, exclude_models: List[str] = None
                         ) -> Dict[str, Any]:
@@ -170,7 +316,8 @@ async def _call_own_key(provider: str, api_key: str, messages: List[Dict[str, st
     spec = OWN_KEY_PROVIDERS[provider]
     exclude = set(exclude_models or [])
     history: List[Dict[str, Any]] = []
-    for model in spec["models"]:
+    models = await resolve_own_key_models(provider, api_key)
+    for model in models:
         logical_id = f"ownkey/{provider}/{model}"
         if logical_id in exclude or model in exclude:
             continue
@@ -214,8 +361,12 @@ async def _call_own_key(provider: str, api_key: str, messages: List[Dict[str, st
             err = str(e.get("message") if isinstance(e, dict) else (e or ""))[:160]
         history.append({"model": logical_id, "status_code": status,
                         "latency_ms": latency, "reason": err or f"HTTP {status}"})
-    return {"response": "Your API key's provider did not return an answer. "
-                        "Check the key and provider in Settings, then try again.",
+    last = history[-1] if history else {}
+    reason = _sanitize(str(last.get("reason") or ""), api_key)
+    status_code = int(last.get("status_code") or 0)
+    message = (_plain_key_error(spec["name"], status_code, reason) if status_code
+               else f"{spec['name']} did not return an answer. {reason} Check the key and provider in Settings, then try again.").strip()
+    return {"response": message,
             "model_used": f"ownkey/{provider}", "model_name": spec["name"],
             "model_badge": spec["name"], "gateway": provider, "gateway_name": spec["name"],
             "provider_status": "exhausted", "status": "exhausted",
@@ -251,7 +402,7 @@ def _unbenched(ranked):
 
 
 # ---------------------------------------------------------------- orchestrator
-async def execute_orchestrated_chat(
+async def _execute_orchestrated_chat_once(
     messages: List[Dict[str, str]],
     intent: str = "general",
     exclude_models: List[str] = None,
@@ -259,6 +410,7 @@ async def execute_orchestrated_chat(
     provider: str = "",
     system_prompt: Optional[str] = None,
     temperature: float = 0.7,
+    model_preference: str = "auto",
 ) -> Dict[str, Any]:
     """
     The arkAI orchestrator.
@@ -286,7 +438,8 @@ async def execute_orchestrated_chat(
         return result
 
     ranked = _unbenched(adaptive.apply_learning(
-        intent, ranked_models_for_intent(intent, exclude=exclude_models)))
+        intent, ranked_models_for_intent(intent, exclude=exclude_models,
+                                         preference=model_preference)))
     failover_history: List[Dict[str, Any]] = []
     patience_used = False
     for idx, logical in enumerate(ranked):
@@ -298,6 +451,9 @@ async def execute_orchestrated_chat(
                 adaptive.record_success(logical["id"])
                 break
             adaptive.record_failure(logical["id"])
+            if logical["gateway"].startswith("house_") and re.match(r"HTTP (401|402)\b", reason or ""):
+                _bench_gateway(logical["gateway"])
+                break
             ra = _parse_retry_after(reason)
             if not patience_used and ra > 0 and attempt == 0 and idx == len(ranked) - 1:
                 patience_used = True
@@ -333,8 +489,8 @@ async def execute_orchestrated_chat(
 
     total = round((time.perf_counter_ns() - overall_start_ns) / 1_000_000.0, 2)
     return {
-        "response": ("All free AI gateways are busy right now. arkAI tried "
-                     f"{len(failover_history)} model(s) across Pollinations and LLM7. "
+        "response": ("All available AI models are busy right now. arkAI tried "
+                     f"{len(failover_history)} model(s) with automatic failover. "
                      "Please press Regenerate in a moment, or add your own API key in Settings."),
         "model_used": "none", "model_name": "All free models busy",
         "model_badge": "Failover Exhausted", "gateway": "none", "gateway_name": "-",
@@ -431,9 +587,9 @@ async def _stream_gateway_model(logical, messages, temperature):
         raise _StreamOpenError(502, "Empty stream from model")
 
 
-async def execute_orchestrated_chat_stream(
+async def _execute_orchestrated_chat_stream_once(
     messages, intent="general", exclude_models=None, api_key_override="",
-    provider="", system_prompt=None, temperature=0.7,
+    provider="", system_prompt=None, temperature=0.7, model_preference="auto",
 ):
     """Streaming twin of execute_orchestrated_chat. Yields event dicts:
     {type:'meta', ...} once a model starts answering, {type:'delta', content}
@@ -521,7 +677,8 @@ async def execute_orchestrated_chat_stream(
         return
 
     ranked = _unbenched(adaptive.apply_learning(
-        intent, ranked_models_for_intent(intent, exclude=exclude_models)))
+        intent, ranked_models_for_intent(intent, exclude=exclude_models,
+                                         preference=model_preference)))
     failover_history = []
     patience_used = False
 
@@ -573,6 +730,8 @@ async def execute_orchestrated_chat_stream(
             adaptive.record_success(logical["id"])
         else:
             adaptive.record_failure(logical["id"])
+            if logical["gateway"].startswith("house_") and error and re.search(r"HTTP (401|402)\b", str(error)):
+                _bench_gateway(logical["gateway"])
             ra = _parse_retry_after(str(error)) if error else 0.0
             is_last = idx == len(ranked) - 1
             if not patience_used and ra > 0 and is_last:
@@ -612,14 +771,93 @@ async def execute_orchestrated_chat_stream(
         return
 
     yield _done({
-        "response": ("All free AI gateways are busy right now. arkAI tried "
-                     f"{len(failover_history)} model(s) across Pollinations and LLM7. "
+        "response": ("All available AI models are busy right now. arkAI tried "
+                     f"{len(failover_history)} model(s) with automatic failover. "
                      "Please press Regenerate in a moment, or add your own API key in Settings."),
         "model_used": "none", "model_name": "All free models busy",
         "model_badge": "Failover Exhausted", "gateway": "none", "gateway_name": "-",
         "provider_status": "exhausted", "status": "exhausted", "mode": "arkai_free",
         "failover_count": len(failover_history), "failover_history": failover_history,
         "next_model": None, "tried_models": list(exclude_models or [])})
+
+
+# ------------------------------------------------- cascade retry (<5/100 busy)
+# Owner acceptance target: "all models busy" < 5 in 100 attempts.
+# A busy message is only allowed after the FULL cascade fails AND one
+# bounded second cascade (after a short backoff honouring retry_after,
+# capped 12s) also fails. Permanent failures (401/402/model unavailable)
+# are not retried - retrying them only burns quota and user time.
+_PERMANENT_RE = re.compile(r"HTTP (401|402|404)\b|model_unavailable|currently unavailable", re.I)
+
+
+def _cascade_retryable(failover_history) -> float:
+    """Seconds to wait before a second cascade, or 0 for no retry."""
+    if not failover_history:
+        return 0.0
+    reasons = [str(h.get("reason") or "") for h in failover_history]
+    if all(_PERMANENT_RE.search(r) for r in reasons):
+        return 0.0
+    waits = [w for w in (_parse_retry_after(r) for r in reasons) if 0 < w <= PATIENCE_MAX_SECONDS]
+    if waits:
+        return min(min(waits) + 1, PATIENCE_MAX_SECONDS)
+    if all(re.search(r"HTTP 429\b", r) or _PERMANENT_RE.search(r) for r in reasons):
+        return 0.0  # quota exhausted for hours: a quick retry cannot help
+    # Transient failures (5xx/timeout/connection) get one short backoff.
+    return 1.5
+
+
+async def execute_orchestrated_chat(messages, intent="general", exclude_models=None,
+                                    api_key_override="", provider="",
+                                    system_prompt=None, temperature=0.7,
+                                    model_preference="auto"):
+    result = await _execute_orchestrated_chat_once(
+        messages=messages, intent=intent, exclude_models=exclude_models,
+        api_key_override=api_key_override, provider=provider,
+        system_prompt=system_prompt, temperature=temperature,
+        model_preference=model_preference)
+    if result.get("status") == "exhausted" and not (api_key_override or "").strip():
+        wait_s = _cascade_retryable(result.get("failover_history") or [])
+        if wait_s > 0:
+            await asyncio.sleep(wait_s)
+            retry = await _execute_orchestrated_chat_once(
+                messages=messages, intent=intent, exclude_models=exclude_models,
+                api_key_override="", provider="", system_prompt=system_prompt,
+                temperature=temperature, model_preference=model_preference)
+            retry["cascade_retries"] = 1
+            if retry.get("status") == "success":
+                retry["failover_history"] = (result.get("failover_history") or []) + (retry.get("failover_history") or [])
+                retry["failover_count"] = len(retry["failover_history"])
+            return retry
+    result["cascade_retries"] = 0
+    return result
+
+
+async def execute_orchestrated_chat_stream(messages, intent="general", exclude_models=None,
+                                           api_key_override="", provider="",
+                                           system_prompt=None, temperature=0.7,
+                                           model_preference="auto"):
+    async for event in _execute_orchestrated_chat_stream_once(
+            messages, intent=intent, exclude_models=exclude_models,
+            api_key_override=api_key_override, provider=provider,
+            system_prompt=system_prompt, temperature=temperature,
+            model_preference=model_preference):
+        if (event.get("type") == "done" and event.get("status") == "exhausted"
+                and not (api_key_override or "").strip()):
+            wait_s = _cascade_retryable(event.get("failover_history") or [])
+            if wait_s > 0:
+                yield {"type": "status",
+                       "message": "Models are busy - retrying automatically..."}
+                await asyncio.sleep(wait_s)
+                async for retry_event in _execute_orchestrated_chat_stream_once(
+                        messages, intent=intent, exclude_models=exclude_models,
+                        api_key_override="", provider="",
+                        system_prompt=system_prompt, temperature=temperature,
+                        model_preference=model_preference):
+                    if retry_event.get("type") == "done":
+                        retry_event = {**retry_event, "cascade_retries": 1}
+                    yield retry_event
+                return
+        yield event
 
 
 # ------------------------------------------------------- legacy compat alias

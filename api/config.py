@@ -54,17 +54,8 @@ MODEL_CATALOG: List[Dict[str, Any]] = [
         "provider_family": "OpenAI (open weights)",
         "badge": "Reasoning",
         "strengths": ["math_logic", "general", "code", "creative"],
+        "speed_rank": 2,
         "description": "Open-weight reasoning model served anonymously by Pollinations. Fast, dependable all-rounder and arkAI's primary free model.",
-    },
-    {
-        "id": "llm7/deepseek-v4-flash",
-        "gateway": "llm7",
-        "upstream_model": "DeepSeek-V4-Flash-0731",
-        "name": "DeepSeek V4 Flash",
-        "provider_family": "DeepSeek",
-        "badge": "Deep Reasoning & Code",
-        "strengths": ["code", "math_logic", "general"],
-        "description": "DeepSeek's flash reasoning model via the LLM7 anonymous gateway. First choice for code and hard logic.",
     },
     {
         "id": "llm7/glm-5.3-flash",
@@ -74,17 +65,8 @@ MODEL_CATALOG: List[Dict[str, Any]] = [
         "provider_family": "Z.ai (GLM)",
         "badge": "Ultra-Fast",
         "strengths": ["general", "creative", "code"],
+        "speed_rank": 1,
         "description": "Very fast GLM flash model via LLM7. Great for general chat and creative writing.",
-    },
-    {
-        "id": "llm7/gpt-oss-20b",
-        "gateway": "llm7",
-        "upstream_model": "gpt-oss:20b",
-        "name": "GPT-OSS 20B (LLM7)",
-        "provider_family": "OpenAI (open weights)",
-        "badge": "Reasoning",
-        "strengths": ["general", "math_logic", "creative"],
-        "description": "The same open-weight GPT-OSS family through a second gateway - a genuinely different route for Regenerate.",
     },
     {
         "id": "llm7/codestral",
@@ -94,17 +76,8 @@ MODEL_CATALOG: List[Dict[str, Any]] = [
         "provider_family": "Mistral AI",
         "badge": "Code Specialist",
         "strengths": ["code", "math_logic"],
+        "speed_rank": 4,
         "description": "Mistral's code-specialised model via LLM7. Elite for programming, debugging and code review.",
-    },
-    {
-        "id": "llm7/mistral-nemo",
-        "gateway": "llm7",
-        "upstream_model": "mistral-Nemo-Instruct-2407",
-        "name": "Mistral Nemo",
-        "provider_family": "Mistral AI",
-        "badge": "Fast & Creative",
-        "strengths": ["creative", "general", "code"],
-        "description": "Mistral Nemo 12B via LLM7. Quick, personable, strong at writing and everyday questions.",
     },
     {
         "id": "llm7/nemotron-3-nano",
@@ -114,6 +87,7 @@ MODEL_CATALOG: List[Dict[str, Any]] = [
         "provider_family": "NVIDIA",
         "badge": "Fast Reasoning",
         "strengths": ["math_logic", "general", "code"],
+        "speed_rank": 3,
         "description": "NVIDIA Nemotron 3 Nano 30B via LLM7. Efficient reasoning model, great for logic and analysis.",
     },
 ]
@@ -123,43 +97,39 @@ MODEL_REGISTRY: Dict[str, Dict[str, Any]] = {m["id"]: m for m in MODEL_CATALOG}
 # Ranked logical-model ids per intent (best first). Regenerate walks this
 # list, skipping everything already tried for the prompt.
 INTENT_RANKINGS: Dict[str, List[str]] = {
-    "code": [
-        "llm7/deepseek-v4-flash",
-        "llm7/codestral",
-        "pollinations/gpt-oss-20b",
-        "llm7/nemotron-3-nano",
-        "llm7/glm-5.3-flash",
-        "llm7/gpt-oss-20b",
-        "llm7/mistral-nemo",
-    ],
-    "math_logic": [
-        "llm7/deepseek-v4-flash",
-        "pollinations/gpt-oss-20b",
-        "llm7/nemotron-3-nano",
-        "llm7/gpt-oss-20b",
-        "llm7/codestral",
-        "llm7/glm-5.3-flash",
-        "llm7/mistral-nemo",
-    ],
-    "creative": [
-        "llm7/glm-5.3-flash",
-        "llm7/mistral-nemo",
-        "pollinations/gpt-oss-20b",
-        "llm7/deepseek-v4-flash",
-        "llm7/nemotron-3-nano",
-        "llm7/gpt-oss-20b",
-        "llm7/codestral",
-    ],
-    "general": [
-        "pollinations/gpt-oss-20b",
-        "llm7/glm-5.3-flash",
-        "llm7/mistral-nemo",
-        "llm7/deepseek-v4-flash",
-        "llm7/nemotron-3-nano",
-        "llm7/gpt-oss-20b",
-        "llm7/codestral",
-    ],
+    # v6 evidence (live probe 2026-12-25): Pollinations answered in 0.91s;
+    # LLM7 anonymous quota was exhausted (429, retry ~9.2h) and its
+    # DeepSeek route returned model_unavailable. Pollinations is therefore
+    # the reliability anchor ranked first for every intent; LLM7 routes are
+    # kept as cascade/Regenerate diversity, never as the first hope.
+    "code": ["pollinations/gpt-oss-20b", "llm7/codestral", "llm7/nemotron-3-nano", "llm7/glm-5.3-flash"],
+    "math_logic": ["pollinations/gpt-oss-20b", "llm7/nemotron-3-nano", "llm7/glm-5.3-flash", "llm7/codestral"],
+    "creative": ["pollinations/gpt-oss-20b", "llm7/glm-5.3-flash", "llm7/nemotron-3-nano", "llm7/codestral"],
+    "general": ["pollinations/gpt-oss-20b", "llm7/glm-5.3-flash", "llm7/nemotron-3-nano", "llm7/codestral"],
 }
+
+# User model preference (Settings > General). "auto" = intent ranking.
+MODEL_PREFERENCES = ("auto", "fast", "reasoning", "coding", "creative")
+
+
+def apply_model_preference(models: List[Dict[str, Any]], intent: str,
+                           preference: str = "auto") -> List[Dict[str, Any]]:
+    """Re-rank an already-ranked model list for the user's preference.
+    Stable sort, so ties keep the reliability order. Booster (house)
+    models stay ahead of free models within each preference tier only
+    via their speed_rank / strengths, never by breaking the cascade."""
+    pref = (preference or "auto").lower().strip()
+    if pref not in MODEL_PREFERENCES or pref == "auto":
+        return models
+    if pref == "fast":
+        return sorted(models, key=lambda m: m.get("speed_rank", 5))
+    if pref == "reasoning":
+        return sorted(models, key=lambda m: 0 if "math_logic" in (m.get("strengths") or [])[:1] else 1)
+    if pref == "coding":
+        return sorted(models, key=lambda m: 0 if "code" in (m.get("strengths") or [])[:1] else 1)
+    if pref == "creative":
+        return sorted(models, key=lambda m: 0 if "creative" in (m.get("strengths") or [])[:1] else 1)
+    return models
 
 # ------------------------------------------------------------ own-key mode
 # Used ONLY when the user pastes their own key in Settings. arkAI then
@@ -168,51 +138,78 @@ OWN_KEY_PROVIDERS: Dict[str, Dict[str, Any]] = {
     "openai": {
         "name": "OpenAI",
         "endpoint": "https://api.openai.com/v1/chat/completions",
-        "models": ["gpt-4o-mini", "gpt-4o"],
+        "models": ["gpt-6-luna", "gpt-6.2-sol"],
         "key_prefixes": ["sk-"],
     },
     "openrouter": {
         "name": "OpenRouter",
         "endpoint": "https://openrouter.ai/api/v1/chat/completions",
-        "models": ["deepseek/deepseek-chat", "meta-llama/llama-3.3-70b-instruct"],
+        "models": ["openrouter/free", "openrouter/auto"],
         "key_prefixes": ["sk-or-"],
     },
     "deepseek": {
         "name": "DeepSeek",
         "endpoint": "https://api.deepseek.com/chat/completions",
-        "models": ["deepseek-chat", "deepseek-reasoner"],
+        "models": ["deepseek-flash", "deepseek-v4-pro"],
         "key_prefixes": [],
     },
     "grok": {
         "name": "xAI Grok",
         "endpoint": "https://api.x.ai/v1/chat/completions",
-        "models": ["grok-2", "grok-2-mini"],
+        "models": ["grok-4.3", "grok-4.7"],
         "key_prefixes": ["xai-"],
     },
     "meta": {
         "name": "Meta LLaMA (Groq)",
         "endpoint": "https://api.groq.com/openai/v1/chat/completions",
-        "models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+        "models": ["openai/gpt-oss-20b", "openai/gpt-oss-120b"],
         "key_prefixes": ["gsk_"],
     },
     "qwen": {
         "name": "Alibaba Qwen",
         "endpoint": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions",
-        "models": ["qwen-plus", "qwen-turbo"],
+        "models": ["qwen3.8-flash", "qwen3.8-max"],
         "key_prefixes": [],
     },
     "gemini": {
         "name": "Google Gemini",
         "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-        "models": ["gemini-2.0-flash", "gemini-1.5-flash"],
+        "models": ["gemini-3.5-flash-lite", "gemini-3.8-flash"],
         "key_prefixes": ["AIza"],
     },
     "claude": {
         "name": "Anthropic Claude",
         "endpoint": "https://api.anthropic.com/v1/messages",
-        "models": ["claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022"],
+        "models": ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-sonnet-5-5"],
         "key_prefixes": ["sk-ant-"],
     },
+    "huggingface": {
+        "name": "Hugging Face",
+        "endpoint": "https://router.huggingface.co/v1/chat/completions",
+        # Verified present in the live HF router catalogue 2026-12-25.
+        # Hosted HF inference needs token credits (not free); errors are
+        # surfaced clearly and never fall back to the free pool in own-key mode.
+        "models": ["openai/gpt-oss-20b", "openai/gpt-oss-120b",
+                   "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+                   "deepseek-ai/DeepSeek-V4-Flash", "zai-org/GLM-5.3-Flash"],
+        "key_prefixes": ["hf_"],
+    },
+}
+
+# GET endpoints used to validate a user key + discover which preferred
+# models their account can actually use (dynamic model fetching).
+OWN_KEY_MODELS_URLS: Dict[str, str] = {
+    "openai": "https://api.openai.com/v1/models",
+    "openrouter": "https://openrouter.ai/api/v1/models",
+    "deepseek": "https://api.deepseek.com/models",
+    "grok": "https://api.x.ai/v1/models",
+    "meta": "https://api.groq.com/openai/v1/models",
+    "qwen": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/models",
+    "claude": "https://api.anthropic.com/v1/models",
+    # HF router catalogue is public, so a models GET cannot validate a
+    # token; test-connection uses a 1-token chat call for HF instead.
+    "huggingface": "",
 }
 
 
@@ -224,7 +221,8 @@ def detect_provider_from_key(key: str = "", explicit_provider: str = "") -> str:
     trimmed = (key or "").strip()
     # order matters: sk-or- and sk-ant- also start with sk-
     for prefix, provider in (("sk-or-", "openrouter"), ("sk-ant-", "claude"),
-                             ("xai-", "grok"), ("gsk_", "meta"), ("AIza", "gemini")):
+                             ("xai-", "grok"), ("gsk_", "meta"), ("AIza", "gemini"),
+                             ("hf_", "huggingface")):
         if trimmed.startswith(prefix):
             return provider
     if trimmed.startswith("sk-"):
@@ -243,13 +241,27 @@ HOUSE_KEYS: Dict[str, str] = {
     "groq": _os.environ.get("ARKAI_GROQ_API_KEY") or _os.environ.get("GROQ_API_KEY") or "",
     "llm7": _os.environ.get("ARKAI_LLM7_API_KEY") or _os.environ.get("LLM7_API_KEY") or "",
     "openrouter": _os.environ.get("ARKAI_OPENROUTER_API_KEY") or _os.environ.get("OPENROUTER_API_KEY") or "",
+    # Hugging Face booster (owner token with Inference Providers credits).
+    # Optional: without it arkAI runs exactly as before on the free pool.
+    "huggingface": _os.environ.get("ARKAI_HF_TOKEN") or _os.environ.get("HF_TOKEN") or "",
 }
 
 HOUSE_GATEWAYS: Dict[str, Dict[str, Any]] = {
     "house_groq": {"name": "Groq (house key)", "endpoint": "https://api.groq.com/openai/v1/chat/completions", "key_env": "groq", "timeout_seconds": 30.0},
     "llm7_key": {"name": "LLM7 (house key)", "endpoint": "https://api.llm7.io/v1/chat/completions", "key_env": "llm7", "timeout_seconds": 30.0},
     "house_openrouter": {"name": "OpenRouter (house key)", "endpoint": "https://openrouter.ai/api/v1/chat/completions", "key_env": "openrouter", "timeout_seconds": 45.0},
+    "house_hf": {"name": "Hugging Face (house token)", "endpoint": "https://router.huggingface.co/v1/chat/completions", "key_env": "huggingface", "timeout_seconds": 45.0},
 }
+
+# Optional booster gateways and whether each is configured (names only,
+# never values) - safe to expose in /api/status.
+def booster_status() -> List[Dict[str, Any]]:
+    return [
+        {"gateway": "house_groq", "name": "Groq booster", "env_var": "ARKAI_GROQ_API_KEY", "configured": bool(HOUSE_KEYS.get("groq"))},
+        {"gateway": "llm7_key", "name": "LLM7 booster", "env_var": "ARKAI_LLM7_API_KEY", "configured": bool(HOUSE_KEYS.get("llm7"))},
+        {"gateway": "house_openrouter", "name": "OpenRouter booster", "env_var": "ARKAI_OPENROUTER_API_KEY", "configured": bool(HOUSE_KEYS.get("openrouter"))},
+        {"gateway": "house_hf", "name": "Hugging Face booster", "env_var": "ARKAI_HF_TOKEN", "configured": bool(HOUSE_KEYS.get("huggingface"))},
+    ]
 
 
 def house_models() -> List[Dict[str, Any]]:
@@ -257,13 +269,13 @@ def house_models() -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     if HOUSE_KEYS["groq"]:
         out += [
-            {"id": "house/groq-llama-3.3-70b", "gateway": "house_groq", "upstream_model": "llama-3.3-70b-versatile",
-             "name": "Llama 3.3 70B (Groq)", "provider_family": "Meta (via Groq)", "badge": "House Key · Fast",
-             "strengths": ["general", "creative", "code", "math_logic"],
+            {"id": "house/groq-gpt-oss-120b", "gateway": "house_groq", "upstream_model": "openai/gpt-oss-120b",
+             "name": "GPT-OSS 120B (Groq)", "provider_family": "OpenAI open weights (via Groq)", "badge": "House Key · Fast",
+             "strengths": ["general", "creative", "code", "math_logic"], "speed_rank": 2,
              "description": "Meta Llama 3.3 70B on Groq's ultra-fast inference, via the owner's booster key."},
-            {"id": "house/groq-llama-3.1-8b", "gateway": "house_groq", "upstream_model": "llama-3.1-8b-instant",
-             "name": "Llama 3.1 8B Instant (Groq)", "provider_family": "Meta (via Groq)", "badge": "House Key · Instant",
-             "strengths": ["general", "creative"],
+            {"id": "house/groq-gpt-oss-20b", "gateway": "house_groq", "upstream_model": "openai/gpt-oss-20b",
+             "name": "GPT-OSS 20B (Groq)", "provider_family": "OpenAI open weights (via Groq)", "badge": "House Key · Instant",
+             "strengths": ["general", "creative"], "speed_rank": 1,
              "description": "Near-instant Llama 3.1 8B on Groq, via the owner's booster key."},
         ]
     if HOUSE_KEYS["llm7"]:
@@ -284,6 +296,34 @@ def house_models() -> List[Dict[str, Any]]:
              "strengths": ["math_logic", "code", "general"],
              "description": "Free NVIDIA Nemotron 3 Super 120B route on OpenRouter via the owner's key."},
         ]
+    if HOUSE_KEYS["huggingface"]:
+        # IDs verified in the live HF router catalogue (109 models,
+        # 2026-12-25). Hosted HF inference is credit-based, not free:
+        # on 401/402 the orchestrator benches all HF routes at once and
+        # cascades to the free pool, so a missing/empty credit balance
+        # can never break arkAI.
+        out += [
+            {"id": "house/hf-gpt-oss-20b", "gateway": "house_hf", "upstream_model": "openai/gpt-oss-20b",
+             "name": "GPT-OSS 20B (Hugging Face)", "provider_family": "OpenAI (open weights, via HF)", "badge": "HF Booster · Reasoning",
+             "strengths": ["general", "math_logic", "code", "creative"], "speed_rank": 2,
+             "description": "GPT-OSS 20B via the Hugging Face router, using the owner's booster token."},
+            {"id": "house/hf-gpt-oss-120b", "gateway": "house_hf", "upstream_model": "openai/gpt-oss-120b",
+             "name": "GPT-OSS 120B (Hugging Face)", "provider_family": "OpenAI (open weights, via HF)", "badge": "HF Booster · Deep Reasoning",
+             "strengths": ["math_logic", "code", "general"], "speed_rank": 4,
+             "description": "Larger GPT-OSS 120B via the Hugging Face router, using the owner's booster token."},
+            {"id": "house/hf-qwen3-coder", "gateway": "house_hf", "upstream_model": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+             "name": "Qwen3 Coder 30B (Hugging Face)", "provider_family": "Alibaba Qwen (via HF)", "badge": "HF Booster · Code",
+             "strengths": ["code", "math_logic", "general"], "speed_rank": 3,
+             "description": "Qwen3 Coder instruct model via the Hugging Face router."},
+            {"id": "house/hf-deepseek-v4-flash", "gateway": "house_hf", "upstream_model": "deepseek-ai/DeepSeek-V4-Flash",
+             "name": "DeepSeek V4 Flash (Hugging Face)", "provider_family": "DeepSeek (via HF)", "badge": "HF Booster · Fast Reasoning",
+             "strengths": ["code", "math_logic", "general"], "speed_rank": 2,
+             "description": "DeepSeek V4 Flash via the Hugging Face router."},
+            {"id": "house/hf-glm-5.3-flash", "gateway": "house_hf", "upstream_model": "zai-org/GLM-5.3-Flash",
+             "name": "GLM 5.3 Flash (Hugging Face)", "provider_family": "Z.ai GLM (via HF)", "badge": "HF Booster · Ultra-Fast",
+             "strengths": ["general", "creative", "code"], "speed_rank": 1,
+             "description": "GLM 5.3 Flash via the Hugging Face router."},
+        ]
     return out
 
 
@@ -300,7 +340,7 @@ def all_models() -> List[Dict[str, Any]]:
     return MODEL_CATALOG + house_models()
 
 
-def ranked_models_for_intent(intent: str, exclude: List[str] = None) -> List[Dict[str, Any]]:
+def ranked_models_for_intent(intent: str, exclude: List[str] = None, preference: str = "auto") -> List[Dict[str, Any]]:
     """Best-first logical models for an intent, skipping excluded ids."""
     exclude_set = set(exclude or [])
     ranking = INTENT_RANKINGS.get(intent) or INTENT_RANKINGS["general"]
@@ -315,7 +355,8 @@ def ranked_models_for_intent(intent: str, exclude: List[str] = None) -> List[Dic
         strong = [m for m in houses if intent in (m.get("strengths") or [])]
         rest = [m for m in houses if m not in strong]
         ordered = strong + rest + ordered
-    return [m for m in ordered if m["id"] not in exclude_set]
+    ordered = [m for m in ordered if m["id"] not in exclude_set]
+    return apply_model_preference(ordered, intent, preference)
 
 
 def next_model_for_regenerate(intent: str, tried: List[str]) -> Dict[str, Any] | None:

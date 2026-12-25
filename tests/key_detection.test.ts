@@ -21,6 +21,7 @@ export function runKeyDetectionTests(): { name: string; passed: boolean; details
   }
   results.push({ name: 'Explicit DeepSeek provider wins over key shape', passed: detectProviderFromKey('any-key', 'deepseek') === 'deepseek', details: 'explicit provider honoured' });
   results.push({ name: 'Explicit Qwen provider wins over key shape', passed: detectProviderFromKey('any-key', 'qwen') === 'qwen', details: 'explicit provider honoured' });
+  results.push({ name: 'Auto-detect Hugging Face token (hf_...)', passed: detectProviderFromKey('hf_testtoken123') === 'huggingface', details: 'HF router own-key mode' });
   results.push({ name: 'Every own-key provider has models configured', passed: Object.values(OWN_KEY_PROVIDERS).every(p => p.models.length > 0), details: Object.keys(OWN_KEY_PROVIDERS).join(', ') });
   return results;
 }

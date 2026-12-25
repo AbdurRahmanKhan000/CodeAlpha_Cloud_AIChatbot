@@ -22,6 +22,7 @@ export interface LogicalModel {
   providerFamily: string;
   badge: string;
   strengths: string[];
+  speedRank?: number;
 }
 
 export const FREE_GATEWAYS: Record<string, { name: string; endpoint: string; timeoutMs: number }> = {
@@ -30,23 +31,35 @@ export const FREE_GATEWAYS: Record<string, { name: string; endpoint: string; tim
 };
 
 export const MODEL_CATALOG: LogicalModel[] = [
-  { id: 'pollinations/gpt-oss-20b', gateway: 'pollinations', upstreamModel: 'openai-fast', name: 'GPT-OSS 20B', providerFamily: 'OpenAI (open weights)', badge: 'Reasoning', strengths: ['math_logic', 'general', 'code', 'creative'] },
-  { id: 'llm7/deepseek-v4-flash', gateway: 'llm7', upstreamModel: 'DeepSeek-V4-Flash-0731', name: 'DeepSeek V4 Flash', providerFamily: 'DeepSeek', badge: 'Deep Reasoning & Code', strengths: ['code', 'math_logic', 'general'] },
-  { id: 'llm7/glm-5.3-flash', gateway: 'llm7', upstreamModel: 'GLM-5.3-Flash', name: 'GLM 5.3 Flash', providerFamily: 'Z.ai (GLM)', badge: 'Ultra-Fast', strengths: ['general', 'creative', 'code'] },
-  { id: 'llm7/gpt-oss-20b', gateway: 'llm7', upstreamModel: 'gpt-oss:20b', name: 'GPT-OSS 20B (LLM7)', providerFamily: 'OpenAI (open weights)', badge: 'Reasoning', strengths: ['general', 'math_logic', 'creative'] },
-  { id: 'llm7/codestral', gateway: 'llm7', upstreamModel: 'codestral-latest', name: 'Codestral', providerFamily: 'Mistral AI', badge: 'Code Specialist', strengths: ['code', 'math_logic'] },
-  { id: 'llm7/mistral-nemo', gateway: 'llm7', upstreamModel: 'mistral-Nemo-Instruct-2407', name: 'Mistral Nemo', providerFamily: 'Mistral AI', badge: 'Fast & Creative', strengths: ['creative', 'general', 'code'] },
-  { id: 'llm7/nemotron-3-nano', gateway: 'llm7', upstreamModel: 'nemotron-3-nano:30b', name: 'Nemotron 3 Nano', providerFamily: 'NVIDIA', badge: 'Fast Reasoning', strengths: ['math_logic', 'general', 'code'] },
+  { id: 'pollinations/gpt-oss-20b', gateway: 'pollinations', upstreamModel: 'openai-fast', name: 'GPT-OSS 20B', providerFamily: 'OpenAI (open weights)', badge: 'Reasoning', strengths: ['math_logic', 'general', 'code', 'creative'], speedRank: 2 },
+  { id: 'llm7/glm-5.3-flash', gateway: 'llm7', upstreamModel: 'GLM-5.3-Flash', name: 'GLM 5.3 Flash', providerFamily: 'Z.ai (GLM)', badge: 'Ultra-Fast', strengths: ['general', 'creative', 'code'], speedRank: 1 },
+  { id: 'llm7/codestral', gateway: 'llm7', upstreamModel: 'codestral-latest', name: 'Codestral', providerFamily: 'Mistral AI', badge: 'Code Specialist', strengths: ['code', 'math_logic'], speedRank: 4 },
+  { id: 'llm7/nemotron-3-nano', gateway: 'llm7', upstreamModel: 'nemotron-3-nano:30b', name: 'Nemotron 3 Nano', providerFamily: 'NVIDIA', badge: 'Fast Reasoning', strengths: ['math_logic', 'general', 'code'], speedRank: 3 },
 ];
 
 export const MODEL_REGISTRY: Record<string, LogicalModel> = Object.fromEntries(MODEL_CATALOG.map(m => [m.id, m]));
 
 export const INTENT_RANKINGS: Record<string, string[]> = {
-  code: ['llm7/deepseek-v4-flash', 'llm7/codestral', 'pollinations/gpt-oss-20b', 'llm7/nemotron-3-nano', 'llm7/glm-5.3-flash', 'llm7/gpt-oss-20b', 'llm7/mistral-nemo'],
-  math_logic: ['llm7/deepseek-v4-flash', 'pollinations/gpt-oss-20b', 'llm7/nemotron-3-nano', 'llm7/gpt-oss-20b', 'llm7/codestral', 'llm7/glm-5.3-flash', 'llm7/mistral-nemo'],
-  creative: ['llm7/glm-5.3-flash', 'llm7/mistral-nemo', 'pollinations/gpt-oss-20b', 'llm7/deepseek-v4-flash', 'llm7/nemotron-3-nano', 'llm7/gpt-oss-20b', 'llm7/codestral'],
-  general: ['pollinations/gpt-oss-20b', 'llm7/glm-5.3-flash', 'llm7/mistral-nemo', 'llm7/deepseek-v4-flash', 'llm7/nemotron-3-nano', 'llm7/gpt-oss-20b', 'llm7/codestral'],
+  // v6 evidence (live probe 2026-12-25): Pollinations answered in 0.91s;
+  // LLM7 anonymous quota was exhausted (429, retry ~9.2h) and its DeepSeek
+  // route was model_unavailable. Pollinations anchors every intent;
+  // LLM7 routes remain as cascade/Regenerate diversity.
+  code: ['pollinations/gpt-oss-20b', 'llm7/codestral', 'llm7/nemotron-3-nano', 'llm7/glm-5.3-flash'],
+  math_logic: ['pollinations/gpt-oss-20b', 'llm7/nemotron-3-nano', 'llm7/glm-5.3-flash', 'llm7/codestral'],
+  creative: ['pollinations/gpt-oss-20b', 'llm7/glm-5.3-flash', 'llm7/nemotron-3-nano', 'llm7/codestral'],
+  general: ['pollinations/gpt-oss-20b', 'llm7/glm-5.3-flash', 'llm7/nemotron-3-nano', 'llm7/codestral'],
 };
+
+export type ModelPreference = 'auto' | 'fast' | 'reasoning' | 'coding' | 'creative';
+export const MODEL_PREFERENCES: ModelPreference[] = ['auto', 'fast', 'reasoning', 'coding', 'creative'];
+
+export function applyModelPreference(models: LogicalModel[], preference: string = 'auto'): LogicalModel[] {
+  const pref = (preference || 'auto').toLowerCase();
+  if (pref === 'fast') return [...models].sort((a, b) => (a.speedRank ?? 5) - (b.speedRank ?? 5));
+  const firstStrength = pref === 'reasoning' ? 'math_logic' : pref === 'coding' ? 'code' : pref === 'creative' ? 'creative' : '';
+  if (firstStrength) return [...models].sort((a, b) => (a.strengths[0] === firstStrength ? 0 : 1) - (b.strengths[0] === firstStrength ? 0 : 1));
+  return models;
+}
 
 // -------------------------------------------- booster house keys (optional)
 // If the OWNER sets a free-tier key as a server env var, arkAI gains extra
@@ -59,20 +72,31 @@ export const HOUSE_KEYS: Record<string, string> = {
   groq: env.ARKAI_GROQ_API_KEY || env.GROQ_API_KEY || '',
   llm7: env.ARKAI_LLM7_API_KEY || env.LLM7_API_KEY || '',
   openrouter: env.ARKAI_OPENROUTER_API_KEY || env.OPENROUTER_API_KEY || '',
+  huggingface: env.ARKAI_HF_TOKEN || env.HF_TOKEN || '',
 };
 
 export const HOUSE_GATEWAYS: Record<string, { name: string; endpoint: string; timeoutMs: number; keyEnv: string }> = {
   house_groq: { name: 'Groq (house key)', endpoint: 'https://api.groq.com/openai/v1/chat/completions', timeoutMs: 30000, keyEnv: 'groq' },
   llm7_key: { name: 'LLM7 (house key)', endpoint: 'https://api.llm7.io/v1/chat/completions', timeoutMs: 30000, keyEnv: 'llm7' },
   house_openrouter: { name: 'OpenRouter (house key)', endpoint: 'https://openrouter.ai/api/v1/chat/completions', timeoutMs: 45000, keyEnv: 'openrouter' },
+  house_hf: { name: 'Hugging Face (house token)', endpoint: 'https://router.huggingface.co/v1/chat/completions', timeoutMs: 45000, keyEnv: 'huggingface' },
 };
+
+export function boosterStatus() {
+  return [
+    { gateway: 'house_groq', name: 'Groq booster', env_var: 'ARKAI_GROQ_API_KEY', configured: Boolean(HOUSE_KEYS.groq) },
+    { gateway: 'llm7_key', name: 'LLM7 booster', env_var: 'ARKAI_LLM7_API_KEY', configured: Boolean(HOUSE_KEYS.llm7) },
+    { gateway: 'house_openrouter', name: 'OpenRouter booster', env_var: 'ARKAI_OPENROUTER_API_KEY', configured: Boolean(HOUSE_KEYS.openrouter) },
+    { gateway: 'house_hf', name: 'Hugging Face booster', env_var: 'ARKAI_HF_TOKEN', configured: Boolean(HOUSE_KEYS.huggingface) },
+  ];
+}
 
 export function houseModels(): LogicalModel[] {
   const out: LogicalModel[] = [];
   if (HOUSE_KEYS.groq) {
     out.push(
-      { id: 'house/groq-llama-3.3-70b', gateway: 'house_groq', upstreamModel: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B (Groq)', providerFamily: 'Meta (via Groq)', badge: 'House Key · Fast', strengths: ['general', 'creative', 'code', 'math_logic'] },
-      { id: 'house/groq-llama-3.1-8b', gateway: 'house_groq', upstreamModel: 'llama-3.1-8b-instant', name: 'Llama 3.1 8B Instant (Groq)', providerFamily: 'Meta (via Groq)', badge: 'House Key · Instant', strengths: ['general', 'creative'] },
+      { id: 'house/groq-gpt-oss-120b', gateway: 'house_groq', upstreamModel: 'openai/gpt-oss-120b', name: 'GPT-OSS 120B (Groq)', providerFamily: 'OpenAI open weights (via Groq)', badge: 'House Key · Fast', strengths: ['general', 'creative', 'code', 'math_logic'], speedRank: 2 },
+      { id: 'house/groq-gpt-oss-20b', gateway: 'house_groq', upstreamModel: 'openai/gpt-oss-20b', name: 'GPT-OSS 20B (Groq)', providerFamily: 'OpenAI open weights (via Groq)', badge: 'House Key · Instant', strengths: ['general', 'creative'], speedRank: 1 },
     );
   }
   if (HOUSE_KEYS.llm7) {
@@ -86,6 +110,18 @@ export function houseModels(): LogicalModel[] {
     out.push(
       { id: 'house/openrouter-free-router', gateway: 'house_openrouter', upstreamModel: 'openrouter/free', name: 'OpenRouter Free Router', providerFamily: 'OpenRouter (auto free pool)', badge: 'House Key · Free', strengths: ['general', 'creative', 'code', 'math_logic'] },
       { id: 'house/openrouter-nemotron-super', gateway: 'house_openrouter', upstreamModel: 'nvidia/nemotron-3-super-120b-a12b:free', name: 'Nemotron 3 Super 120B (OpenRouter Free)', providerFamily: 'NVIDIA (via OpenRouter)', badge: 'House Key · Reasoning', strengths: ['math_logic', 'code', 'general'] },
+    );
+  }
+  if (HOUSE_KEYS.huggingface) {
+    // IDs verified in the live HF router catalogue (109 models, 2026-12-25).
+    // Hosted HF inference is credit-based, not free: on 401/402 all HF
+    // routes are benched at once and the cascade falls to the free pool.
+    out.push(
+      { id: 'house/hf-gpt-oss-20b', gateway: 'house_hf', upstreamModel: 'openai/gpt-oss-20b', name: 'GPT-OSS 20B (Hugging Face)', providerFamily: 'OpenAI (open weights, via HF)', badge: 'HF Booster · Reasoning', strengths: ['general', 'math_logic', 'code', 'creative'], speedRank: 2 },
+      { id: 'house/hf-gpt-oss-120b', gateway: 'house_hf', upstreamModel: 'openai/gpt-oss-120b', name: 'GPT-OSS 120B (Hugging Face)', providerFamily: 'OpenAI (open weights, via HF)', badge: 'HF Booster · Deep Reasoning', strengths: ['math_logic', 'code', 'general'], speedRank: 4 },
+      { id: 'house/hf-qwen3-coder', gateway: 'house_hf', upstreamModel: 'Qwen/Qwen3-Coder-30B-A3B-Instruct', name: 'Qwen3 Coder 30B (Hugging Face)', providerFamily: 'Alibaba Qwen (via HF)', badge: 'HF Booster · Code', strengths: ['code', 'math_logic', 'general'], speedRank: 3 },
+      { id: 'house/hf-deepseek-v4-flash', gateway: 'house_hf', upstreamModel: 'deepseek-ai/DeepSeek-V4-Flash', name: 'DeepSeek V4 Flash (Hugging Face)', providerFamily: 'DeepSeek (via HF)', badge: 'HF Booster · Fast Reasoning', strengths: ['code', 'math_logic', 'general'], speedRank: 2 },
+      { id: 'house/hf-glm-5.3-flash', gateway: 'house_hf', upstreamModel: 'zai-org/GLM-5.3-Flash', name: 'GLM 5.3 Flash (Hugging Face)', providerFamily: 'Z.ai GLM (via HF)', badge: 'HF Booster · Ultra-Fast', strengths: ['general', 'creative', 'code'], speedRank: 1 },
     );
   }
   return out;
@@ -102,7 +138,7 @@ export function allModels(): LogicalModel[] {
   return [...MODEL_CATALOG, ...houseModels()];
 }
 
-export function rankedModelsForIntent(intent: string, exclude: string[] = []): LogicalModel[] {
+export function rankedModelsForIntent(intent: string, exclude: string[] = [], preference: string = 'auto'): LogicalModel[] {
   const ranking = INTENT_RANKINGS[intent] || INTENT_RANKINGS.general;
   const ordered = ranking.map(id => MODEL_REGISTRY[id]).filter(Boolean);
   for (const m of MODEL_CATALOG) if (!ranking.includes(m.id)) ordered.push(m);
@@ -113,7 +149,7 @@ export function rankedModelsForIntent(intent: string, exclude: string[] = []): L
     const rest = houses.filter(m => !strong.includes(m));
     ordered.unshift(...strong, ...rest);
   }
-  return ordered.filter(m => !exclude.includes(m.id));
+  return applyModelPreference(ordered.filter(m => !exclude.includes(m.id)), preference);
 }
 
 // ------------------------------------------------------------ classifier
@@ -138,14 +174,27 @@ export function classifyPromptIntent(prompt: string): { category: string; assign
 
 // ------------------------------------------------------------ own-key mode
 export const OWN_KEY_PROVIDERS: Record<string, { name: string; endpoint: string; models: string[] }> = {
-  openai: { name: 'OpenAI', endpoint: 'https://api.openai.com/v1/chat/completions', models: ['gpt-4o-mini', 'gpt-4o'] },
-  openrouter: { name: 'OpenRouter', endpoint: 'https://openrouter.ai/api/v1/chat/completions', models: ['deepseek/deepseek-chat', 'meta-llama/llama-3.3-70b-instruct'] },
-  deepseek: { name: 'DeepSeek', endpoint: 'https://api.deepseek.com/chat/completions', models: ['deepseek-chat', 'deepseek-reasoner'] },
-  grok: { name: 'xAI Grok', endpoint: 'https://api.x.ai/v1/chat/completions', models: ['grok-2', 'grok-2-mini'] },
-  meta: { name: 'Meta LLaMA (Groq)', endpoint: 'https://api.groq.com/openai/v1/chat/completions', models: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'] },
-  qwen: { name: 'Alibaba Qwen', endpoint: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions', models: ['qwen-plus', 'qwen-turbo'] },
-  gemini: { name: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', models: ['gemini-2.0-flash', 'gemini-1.5-flash'] },
-  claude: { name: 'Anthropic Claude', endpoint: 'https://api.anthropic.com/v1/messages', models: ['claude-3-5-sonnet-20241022', 'claude-3-5-haiku-20241022'] },
+  openai: { name: 'OpenAI', endpoint: 'https://api.openai.com/v1/chat/completions', models: ['gpt-6-luna', 'gpt-6.2-sol'] },
+  openrouter: { name: 'OpenRouter', endpoint: 'https://openrouter.ai/api/v1/chat/completions', models: ['openrouter/free', 'openrouter/auto'] },
+  deepseek: { name: 'DeepSeek', endpoint: 'https://api.deepseek.com/chat/completions', models: ['deepseek-flash', 'deepseek-v4-pro'] },
+  grok: { name: 'xAI Grok', endpoint: 'https://api.x.ai/v1/chat/completions', models: ['grok-4.3', 'grok-4.7'] },
+  meta: { name: 'Meta LLaMA (Groq)', endpoint: 'https://api.groq.com/openai/v1/chat/completions', models: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'] },
+  qwen: { name: 'Alibaba Qwen', endpoint: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions', models: ['qwen3.8-flash', 'qwen3.8-max'] },
+  gemini: { name: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', models: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'] },
+  claude: { name: 'Anthropic Claude', endpoint: 'https://api.anthropic.com/v1/messages', models: ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5'] },
+  huggingface: { name: 'Hugging Face', endpoint: 'https://router.huggingface.co/v1/chat/completions', models: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b', 'Qwen/Qwen3-Coder-30B-A3B-Instruct', 'deepseek-ai/DeepSeek-V4-Flash', 'zai-org/GLM-5.3-Flash'] },
+};
+
+export const OWN_KEY_MODELS_URLS: Record<string, string> = {
+  openai: 'https://api.openai.com/v1/models',
+  openrouter: 'https://openrouter.ai/api/v1/models',
+  deepseek: 'https://api.deepseek.com/models',
+  grok: 'https://api.x.ai/v1/models',
+  meta: 'https://api.groq.com/openai/v1/models',
+  qwen: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models',
+  gemini: 'https://generativelanguage.googleapis.com/v1beta/openai/models',
+  claude: 'https://api.anthropic.com/v1/models',
+  huggingface: '', // public catalogue cannot validate a token; tiny chat call instead
 };
 
 export function detectProviderFromKey(key?: string, explicitProvider?: string): string {
@@ -157,6 +206,7 @@ export function detectProviderFromKey(key?: string, explicitProvider?: string): 
   if (k.startsWith('xai-')) return 'grok';
   if (k.startsWith('gsk_')) return 'meta';
   if (k.startsWith('AIza')) return 'gemini';
+  if (k.startsWith('hf_')) return 'huggingface';
   return 'openai';
 }
 
@@ -212,11 +262,104 @@ function errText(data: any, status: number): string {
   return (typeof e === 'string' ? e : e?.message || `HTTP ${status}`).slice(0, 160);
 }
 
+
+// ------------------------------------------------- own-key validation
+const modelsCache = new Map<string, { at: number; models: string[] }>();
+
+export function sanitizeKeyText(text: string, key = ''): string {
+  let out = String(text || '');
+  if (key) out = out.split(key).join('[key hidden]');
+  return out.slice(0, 220);
+}
+
+function providerAuthHeaders(provider: string, apiKey: string): Record<string, string> {
+  return provider === 'claude'
+    ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
+    : { Authorization: `Bearer ${apiKey}` };
+}
+
+async function getJson(url: string, headers: Record<string, string>, timeoutMs = 10000): Promise<{ status: number; data: any }> {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { headers, signal: ctrl.signal });
+    let data: any = null;
+    try { data = await res.json(); } catch { data = null; }
+    return { status: res.status, data };
+  } finally { clearTimeout(t); }
+}
+
+export async function resolveOwnKeyModels(provider: string, apiKey: string): Promise<string[]> {
+  const spec = OWN_KEY_PROVIDERS[provider];
+  const preferred = [...spec.models];
+  const url = OWN_KEY_MODELS_URLS[provider] || '';
+  if (!url || !apiKey) return preferred;
+  const { createHash } = await import('crypto').catch(() => ({ createHash: null as any }));
+  const fp = createHash ? createHash('sha256').update(apiKey).digest('hex').slice(0, 12) : String(apiKey.length);
+  const cacheKey = `${provider}:${fp}`;
+  const hit = modelsCache.get(cacheKey);
+  if (hit && Date.now() - hit.at < 600000) return [...hit.models];
+  try {
+    const { status, data } = await getJson(url, providerAuthHeaders(provider, apiKey), 8000);
+    if (status !== 200) return preferred;
+    const available: string[] = (data?.data || []).map((m: any) => String(m?.id || '')).filter(Boolean);
+    if (!available.length) return preferred;
+    const usable = preferred.filter(m => available.includes(m));
+    const result = usable.length ? usable : preferred;
+    modelsCache.set(cacheKey, { at: Date.now(), models: result });
+    return [...result];
+  } catch { return preferred; }
+}
+
+export function plainKeyError(providerName: string, status: number, detail = ''): string {
+  if (status === 401 || status === 403) return `${providerName} rejected this key (HTTP ${status}). Check that the key is correct, active, and for ${providerName}.`;
+  if (status === 402) return `${providerName} says this account has no credit left (HTTP 402). Add credit or use arkAI Models (free) in Settings.`;
+  if (status === 429) return `${providerName} rate-limited this key (HTTP 429). Wait a little, then test again.`;
+  if (status === 0) return `Could not reach ${providerName} to test the key. Check your connection and try again.`;
+  return `${providerName} returned HTTP ${status} while testing the key.${detail ? ' ' + detail : ''}`;
+}
+
+export async function testOwnKey(apiKey: string, provider = ''): Promise<{ ok: boolean; provider: string; provider_name: string; model: string | null; message: string }> {
+  const key = (apiKey || '').trim();
+  const detected = detectProviderFromKey(key, provider);
+  const spec = OWN_KEY_PROVIDERS[detected];
+  if (!key) return { ok: false, provider: detected, provider_name: spec.name, model: null, message: 'Paste an API key first, then test the connection.' };
+  try {
+    if (detected === 'huggingface') {
+      const { status, data } = await postJson(spec.endpoint,
+        { model: spec.models[0], messages: [{ role: 'user', content: 'Reply with exactly: OK' }], max_tokens: 8, temperature: 0 },
+        { Authorization: `Bearer ${key}` }, 30000);
+      if (status === 200 && extractContent(data)) {
+        return { ok: true, provider: detected, provider_name: spec.name, model: spec.models[0], message: `Connected to ${spec.name}. arkAI will use ${spec.models[0]} first.` };
+      }
+      return { ok: false, provider: detected, provider_name: spec.name, model: null, message: plainKeyError(spec.name, status, sanitizeKeyText(errText(data, status), key)) };
+    }
+    const { status, data } = await getJson(OWN_KEY_MODELS_URLS[detected], providerAuthHeaders(detected, key), 12000);
+    if (status === 200) {
+      const available: string[] = (data?.data || []).map((m: any) => String(m?.id || '')).filter(Boolean);
+      const usable = spec.models.filter(m => available.includes(m));
+      const model = usable[0] || spec.models[0] || null;
+      const note = usable.length ? '' : " Your account did not list arkAI's preferred models, so arkAI will try them in order and report clearly if one is unavailable.";
+      return { ok: true, provider: detected, provider_name: spec.name, model, message: `Connected to ${spec.name}. arkAI will use ${model} first.${note}` };
+    }
+    return { ok: false, provider: detected, provider_name: spec.name, model: null, message: plainKeyError(spec.name, status, sanitizeKeyText(errText(data, status), key)) };
+  } catch (e: any) {
+    return { ok: false, provider: detected, provider_name: spec.name, model: null, message: `Could not reach ${spec.name} to test the key (${sanitizeKeyText(String(e?.message || e), key)}). Try again in a moment.` };
+  }
+}
+
+function benchGateway(gatewayId: string) {
+  for (const m of allModels()) {
+    if (m.gateway === gatewayId) { recordFailure(m.id); recordFailure(m.id); recordFailure(m.id); }
+  }
+}
+
 async function callOwnKey(provider: string, apiKey: string, messages: ChatTurn[], temperature: number, exclude: string[]): Promise<OrchestratorResult> {
   const spec = OWN_KEY_PROVIDERS[provider];
   const history: any[] = [];
   const overall = process.hrtime.bigint();
-  for (const model of spec.models) {
+  const models = await resolveOwnKeyModels(provider, apiKey);
+  for (const model of models) {
     const logicalId = `ownkey/${provider}/${model}`;
     if (exclude.includes(logicalId) || exclude.includes(model)) continue;
     const start = process.hrtime.bigint();
@@ -233,7 +376,7 @@ async function callOwnKey(provider: string, apiKey: string, messages: ChatTurn[]
       }
       const latency = Math.round(Number(process.hrtime.bigint() - start) / 1_000_000 * 100) / 100;
       if (status === 200 && content) {
-        const ranked = spec.models.map(m => `ownkey/${provider}/${m}`);
+        const ranked = models.map(m => `ownkey/${provider}/${m}`);
         const tried = [...exclude, logicalId];
         return { response: content, model_used: logicalId, model_name: model, model_badge: spec.name, gateway: provider, gateway_name: spec.name, provider_status: 'success', status: 'success', mode: 'own_key', failover_count: history.length, failover_history: history, next_model: ranked.find(m => !tried.includes(m)) || null, tried_models: tried, total_latency_ms: Math.round(Number(process.hrtime.bigint() - overall) / 1_000_000 * 100) / 100 };
       }
@@ -242,12 +385,16 @@ async function callOwnKey(provider: string, apiKey: string, messages: ChatTurn[]
       history.push({ model: logicalId, reason: String(e?.message || e) });
     }
   }
-  return { response: "Your API key's provider did not return an answer. Check the key and provider in Settings, then try again.", model_used: `ownkey/${provider}`, model_name: spec.name, model_badge: spec.name, gateway: provider, gateway_name: spec.name, provider_status: 'exhausted', status: 'exhausted', mode: 'own_key', failover_count: history.length, failover_history: history, next_model: null, tried_models: exclude, total_latency_ms: Math.round(Number(process.hrtime.bigint() - overall) / 1_000_000 * 100) / 100 };
+  const last = history[history.length - 1] || {};
+  const ownKeyMessage = last.status_code
+    ? plainKeyError(spec.name, last.status_code, sanitizeKeyText(String(last.reason || ''), apiKey))
+    : `${spec.name} did not return an answer. ${sanitizeKeyText(String(last.reason || ''), apiKey)} Check the key and provider in Settings, then try again.`.trim();
+  return { response: ownKeyMessage, model_used: `ownkey/${provider}`, model_name: spec.name, model_badge: spec.name, gateway: provider, gateway_name: spec.name, provider_status: 'exhausted', status: 'exhausted', mode: 'own_key', failover_count: history.length, failover_history: history, next_model: null, tried_models: exclude, total_latency_ms: Math.round(Number(process.hrtime.bigint() - overall) / 1_000_000 * 100) / 100 };
 }
 
-export async function executeOrchestratedChat(opts: {
+async function executeOrchestratedChatOnce(opts: {
   messages: ChatTurn[]; intent?: string; excludeModels?: string[];
-  apiKeyOverride?: string; provider?: string; systemPrompt?: string; temperature?: number;
+  apiKeyOverride?: string; provider?: string; systemPrompt?: string; temperature?: number; modelPreference?: string;
 }): Promise<OrchestratorResult> {
   const overall = process.hrtime.bigint();
   const messages = [...opts.messages];
@@ -260,7 +407,7 @@ export async function executeOrchestratedChat(opts: {
   }
 
   const intent = opts.intent || 'general';
-  const ranked = unbenched(applyLearning(intent, rankedModelsForIntent(intent, exclude)));
+  const ranked = unbenched(applyLearning(intent, rankedModelsForIntent(intent, exclude, opts.modelPreference || 'auto')));
   const history: any[] = [];
   let patienceUsed = false;
   for (let idx = 0; idx < ranked.length; idx++) {
@@ -278,6 +425,7 @@ export async function executeOrchestratedChat(opts: {
         reason = String(e?.message || e);
       }
       recordFailure(logical.id);
+      if (logical.gateway.startsWith('house_') && /^HTTP (401|402)\b/.test(reason)) { benchGateway(logical.gateway); break; }
       const ra = parseRetryAfter(reason);
       if (!patienceUsed && ra > 0 && attempt === 0 && idx === ranked.length - 1) {
         patienceUsed = true;
@@ -295,14 +443,14 @@ export async function executeOrchestratedChat(opts: {
     }
     history.push({ model: logical.id, gateway: logical.gateway, latency_ms: latency, reason });
   }
-  return { response: 'All free AI gateways are busy right now. arkAI tried ' + history.length + ' model(s) across Pollinations and LLM7. Please press Regenerate in a moment, or add your own API key in Settings.', model_used: 'none', model_name: 'All free models busy', model_badge: 'Failover Exhausted', gateway: 'none', gateway_name: '-', provider_status: 'exhausted', status: 'exhausted', mode: 'arkai_free', failover_count: history.length, failover_history: history, next_model: null, tried_models: exclude, total_latency_ms: Math.round(Number(process.hrtime.bigint() - overall) / 1_000_000 * 100) / 100 };
+  return { response: 'All available AI models are busy right now. arkAI tried ' + history.length + ' model(s) with automatic failover. Please press Regenerate in a moment, or add your own API key in Settings.', model_used: 'none', model_name: 'All free models busy', model_badge: 'Failover Exhausted', gateway: 'none', gateway_name: '-', provider_status: 'exhausted', status: 'exhausted', mode: 'arkai_free', failover_count: history.length, failover_history: history, next_model: null, tried_models: exclude, total_latency_ms: Math.round(Number(process.hrtime.bigint() - overall) / 1_000_000 * 100) / 100 };
 }
 
 // ------------------------------------------------------------ streaming
 export type StreamEvent = { type: string; [key: string]: unknown };
 export interface ChatOptions {
   messages: ChatTurn[]; intent?: string; excludeModels?: string[];
-  apiKeyOverride?: string; provider?: string; systemPrompt?: string; temperature?: number;
+  apiKeyOverride?: string; provider?: string; systemPrompt?: string; temperature?: number; modelPreference?: string;
 }
 
 function parseSseDelta(line: string): string {
@@ -356,7 +504,7 @@ async function* streamGatewayDeltas(logical: LogicalModel, messages: ChatTurn[],
 
 
 
-export async function* executeOrchestratedChatStream(opts: ChatOptions): AsyncGenerator<StreamEvent> {
+async function* executeOrchestratedChatStreamOnce(opts: ChatOptions): AsyncGenerator<StreamEvent> {
   const started = Date.now();
   const exclude = opts.excludeModels || [];
   const messages = [...opts.messages];
@@ -414,7 +562,7 @@ export async function* executeOrchestratedChatStream(opts: ChatOptions): AsyncGe
   }
 
   const intent = opts.intent || 'general';
-  const ranked = unbenched(applyLearning(intent, rankedModelsForIntent(intent, exclude)));
+  const ranked = unbenched(applyLearning(intent, rankedModelsForIntent(intent, exclude, opts.modelPreference || 'auto')));
   const failover: Array<Record<string, unknown>> = [];
   let patienceUsed = false;
   for (let idx = 0; idx < ranked.length; idx++) {
@@ -429,9 +577,12 @@ export async function* executeOrchestratedChatStream(opts: ChatOptions): AsyncGe
       let first: IteratorResult<string>;
       try {
         first = await timedNext(FIRST_TOKEN_MS);
-      } catch {
+      } catch (e) {
         try { await gen.return(undefined as any); } catch { /* noop */ }
-        throw new Error(`No first token within ${FIRST_TOKEN_MS / 1000}s`);
+        // Preserve the real failure (HTTP 402/429/...) so the cascade-retry
+        // policy and failover history see the truth, not a fake deadline.
+        if (String(e).includes('__deadline__')) throw new Error(`No first token within ${FIRST_TOKEN_MS / 1000}s`);
+        throw e;
       }
       if (first.done || !first.value) throw new Error('Empty stream');
       yield { type: 'meta', model_used: logical.id, model_name: logical.name, model_badge: logical.badge, gateway: logical.gateway, gateway_name: gatewaySpec(logical.gateway).name, provider_family: logical.providerFamily, mode: 'arkai_free' };
@@ -457,6 +608,7 @@ export async function* executeOrchestratedChatStream(opts: ChatOptions): AsyncGe
         recordSuccess(logical.id);
       } else {
         recordFailure(logical.id);
+        if (logical.gateway.startsWith('house_') && /HTTP (401|402)\b/.test(String(e))) benchGateway(logical.gateway);
         const ra = parseRetryAfter(String(e));
         if (!patienceUsed && ra > 0 && idx === ranked.length - 1) {
           patienceUsed = true;
@@ -476,5 +628,60 @@ export async function* executeOrchestratedChatStream(opts: ChatOptions): AsyncGe
     yield done({ response: state.collected, model_used: logical.id, model_name: logical.name, model_badge: logical.badge, gateway: logical.gateway, gateway_name: gatewaySpec(logical.gateway).name, provider_family: logical.providerFamily, provider_status: 'success', status: 'success', mode: 'arkai_free', failover_count: failover.length, failover_history: failover, next_model: remaining[0]?.id || null, next_model_name: remaining[0]?.name || null, tried_models: tried });
     return;
   }
-  yield done({ response: `All free AI gateways are busy right now. arkAI tried ${failover.length} model(s) across Pollinations and LLM7. Please press Regenerate in a moment, or add your own API key in Settings.`, model_used: 'none', model_name: 'All free models busy', model_badge: 'Failover Exhausted', gateway: 'none', gateway_name: '-', provider_status: 'exhausted', status: 'exhausted', mode: 'arkai_free', failover_count: failover.length, failover_history: failover, next_model: null, tried_models: exclude });
+  yield done({ response: `All available AI models are busy right now. arkAI tried ${failover.length} model(s) with automatic failover. Please press Regenerate in a moment, or add your own API key in Settings.`, model_used: 'none', model_name: 'All free models busy', model_badge: 'Failover Exhausted', gateway: 'none', gateway_name: '-', provider_status: 'exhausted', status: 'exhausted', mode: 'arkai_free', failover_count: failover.length, failover_history: failover, next_model: null, tried_models: exclude });
+}
+
+// ------------------------------------------------- cascade retry (<5/100 busy)
+// A busy message is only allowed after the FULL cascade fails AND one
+// bounded second cascade (short backoff honouring retry_after, cap 12s)
+// also fails. Permanent failures (401/402/unavailable) are not retried.
+const PERMANENT_RE = /HTTP (401|402|404)\b|model_unavailable|currently unavailable/i;
+
+export function cascadeRetryWaitS(failoverHistory: any[]): number {
+  if (!failoverHistory?.length) return 0;
+  const reasons = failoverHistory.map(h => String(h?.reason || ''));
+  if (reasons.every(r => PERMANENT_RE.test(r))) return 0;
+  const waits = reasons.map(parseRetryAfter).filter(w => w > 0 && w <= PATIENCE_MAX_S);
+  if (waits.length) return Math.min(Math.min(...waits) + 1, PATIENCE_MAX_S);
+  if (reasons.every(r => /HTTP 429\b/.test(r) || PERMANENT_RE.test(r))) return 0;
+  return 1.5;
+}
+
+export async function executeOrchestratedChat(opts: {
+  messages: ChatTurn[]; intent?: string; excludeModels?: string[];
+  apiKeyOverride?: string; provider?: string; systemPrompt?: string; temperature?: number; modelPreference?: string;
+}): Promise<OrchestratorResult & { cascade_retries?: number }> {
+  const result: any = await executeOrchestratedChatOnce(opts);
+  if (result.status === 'exhausted' && !(opts.apiKeyOverride || '').trim()) {
+    const waitS = cascadeRetryWaitS(result.failover_history || []);
+    if (waitS > 0) {
+      await sleep(waitS * 1000);
+      const retry: any = await executeOrchestratedChatOnce(opts);
+      retry.cascade_retries = 1;
+      if (retry.status === 'success') {
+        retry.failover_history = [...(result.failover_history || []), ...(retry.failover_history || [])];
+        retry.failover_count = retry.failover_history.length;
+      }
+      return retry;
+    }
+  }
+  result.cascade_retries = 0;
+  return result;
+}
+
+export async function* executeOrchestratedChatStream(opts: ChatOptions): AsyncGenerator<StreamEvent> {
+  for await (const event of executeOrchestratedChatStreamOnce(opts)) {
+    if (event.type === 'done' && event.status === 'exhausted' && !(opts.apiKeyOverride || '').trim()) {
+      const waitS = cascadeRetryWaitS((event.failover_history as any[]) || []);
+      if (waitS > 0) {
+        yield { type: 'status', message: 'Models are busy - retrying automatically...' };
+        await sleep(waitS * 1000);
+        for await (const retryEvent of executeOrchestratedChatStreamOnce(opts)) {
+          yield retryEvent.type === 'done' ? { ...retryEvent, cascade_retries: 1 } : retryEvent;
+        }
+        return;
+      }
+    }
+    yield event;
+  }
 }

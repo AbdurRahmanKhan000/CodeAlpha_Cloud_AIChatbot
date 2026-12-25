@@ -1,6 +1,6 @@
 {
-  "name": "arkAI - Ultra-Fast AI Chatbot System",
-  "description": "Orchestrated chatbot: sub-millisecond intent matching plus free multi-model AI orchestration (no API key required), with model-hopping Regenerate and branded PDF/Word answer downloads.",
+  "name": "arkAI - Orchestrated AI Chatbot v6",
+  "description": "Orchestrated chatbot v6: evidence-pruned free model pool with cascade retry, optional Hugging Face booster, ChatGPT/Gemini-style Settings, model-hopping Regenerate and branded PDF/Word downloads. No API key required.",
   "requestFramePermissions": [],
   "majorCapabilities": []
 }

@@ -98,23 +98,25 @@ try:
     from api.config import (
         MODEL_CATALOG, MODEL_REGISTRY, FREE_GATEWAYS,
         ranked_models_for_intent, detect_provider_from_key, all_models,
+        booster_status, gateway_spec,
     )
-    from api.router import classify_prompt_intent, execute_orchestrated_chat, execute_orchestrated_chat_stream
+    from api.router import classify_prompt_intent, execute_orchestrated_chat, execute_orchestrated_chat_stream, test_own_key
     from api.patterns import match_intent as match_pattern, list_intents as pattern_intents, intents_count as pattern_intents_count, triggers_count as pattern_triggers_count
     from api import adaptive as _adaptive
 except ImportError:
     from config import (
         MODEL_CATALOG, MODEL_REGISTRY, FREE_GATEWAYS,
         ranked_models_for_intent, detect_provider_from_key, all_models,
+        booster_status, gateway_spec,
     )
-    from router import classify_prompt_intent, execute_orchestrated_chat, execute_orchestrated_chat_stream
+    from router import classify_prompt_intent, execute_orchestrated_chat, execute_orchestrated_chat_stream, test_own_key
     from patterns import match_intent as match_pattern, list_intents as pattern_intents, intents_count as pattern_intents_count, triggers_count as pattern_triggers_count
     import adaptive as _adaptive
 
 app = FastAPI(
     title="arkAI Orchestrated Chatbot",
     description="Free multi-model orchestration: <2ms heuristic routing across anonymous AI gateways (Pollinations + LLM7), cascade failover, model-hopping Regenerate, optional Own-Key mode. No vendor API required.",
-    version="5.1.0",
+    version="6.0.0",
 )
 
 app.add_middleware(
@@ -144,6 +146,7 @@ class ChatRequest(BaseModel):
     temperature: Optional[float] = Field(0.7, ge=0.0, le=2.0)
     stream: Optional[bool] = Field(False, description="Stream tokens via SSE")
     skip_patterns: Optional[bool] = Field(False, description="Internal: set by /regenerate so it always hops to a real AI model")
+    model_preference: Optional[str] = Field("auto", description="auto | fast | reasoning | coding | creative")
 
 class RoutePreviewRequest(BaseModel):
     prompt: str = Field(...)
@@ -158,6 +161,11 @@ class RegenerateRequest(BaseModel):
     provider: Optional[str] = Field(None)
     temperature: Optional[float] = Field(0.7)
     stream: Optional[bool] = Field(False)
+    model_preference: Optional[str] = Field("auto")
+
+class TestKeyRequest(BaseModel):
+    api_key: str = Field(..., description="User's own API key (validated, never stored or logged)")
+    provider: Optional[str] = Field(None, description="Explicit provider, or auto-detect from key")
 
 # =============================================================================
 # ROUTES (dual-mounted for Vercel & standalone)
@@ -171,7 +179,7 @@ async def health_check():
         "status": "operational",
         "engine": "arkAI Orchestrated Chatbot",
         "architecture": "Free multi-gateway orchestration (no API key required)",
-        "version": "5.1.0",
+        "version": "6.0.0",
         "api_key_required": False,
         "gateways": {k: {"name": v["name"], "endpoint": v["endpoint"]} for k, v in FREE_GATEWAYS.items()},
         "models_count": len(all_models()),
@@ -186,6 +194,45 @@ async def get_models():
     models = all_models()
     return {"count": len(models), "models": models,
             "gateways": list(FREE_GATEWAYS.keys())}
+
+def _model_status_list():
+    benched = _adaptive.breaker_snapshot()
+    out = []
+    for m in all_models():
+        gw = m.get("gateway", "")
+        try:
+            gw_name = gateway_spec(gw)["name"]
+        except Exception:
+            gw_name = gw
+        out.append({
+            "id": m["id"], "name": m["name"], "gateway": gw,
+            "gateway_name": gw_name, "badge": m.get("badge"),
+            "provider_family": m.get("provider_family"),
+            "strengths": m.get("strengths", []),
+            "kind": "booster" if gw.startswith("house_") or gw == "llm7_key" else "free",
+            "configured": True,
+            "benched": m["id"] in benched,
+            "benched_for_s": (benched.get(m["id"]) or {}).get("benched_for_s"),
+        })
+    return out
+
+
+@api_router.get("/status")
+async def status_endpoint():
+    """Safe public status for Settings > About: model pool, gateway and
+    booster configured-or-not (env var names only, never values)."""
+    models = _model_status_list()
+    return {"status": "operational", "version": "6.0.0",
+            "api_key_required": False,
+            "models_count": len(models), "models": models,
+            "boosters": booster_status(),
+            "learning": _adaptive.scoreboard_snapshot()}
+
+
+@api_router.post("/test-key")
+async def test_key_endpoint(req: TestKeyRequest):
+    return await test_own_key(req.api_key or "", req.provider or "")
+
 
 @api_router.post("/route-preview")
 async def route_preview(req: RoutePreviewRequest):
@@ -315,7 +362,8 @@ async def chat_endpoint(req: ChatRequest):
         return _sse_response(execute_orchestrated_chat_stream(
             messages=_format_messages(req), intent=intent, exclude_models=exclude,
             api_key_override=req.api_key_override or "", provider=req.provider or "",
-            system_prompt=req.system_prompt, temperature=req.temperature or 0.7), routing_time_ms,
+            system_prompt=req.system_prompt, temperature=req.temperature or 0.7,
+            model_preference=req.model_preference or "auto"), routing_time_ms,
             done_extra={"prompt_type": intent})
     result = await execute_orchestrated_chat(
         messages=_format_messages(req), intent=prompt_type if prompt_type in
@@ -324,7 +372,8 @@ async def chat_endpoint(req: ChatRequest):
         exclude_models=exclude,
         api_key_override=req.api_key_override or "",
         provider=req.provider or "",
-        system_prompt=req.system_prompt, temperature=req.temperature or 0.7)
+        system_prompt=req.system_prompt, temperature=req.temperature or 0.7,
+        model_preference=req.model_preference or "auto")
     total_latency_ms = (time.perf_counter_ns() - overall_start_ns) / 1_000_000.0
     return {"status": result.get("status", "success"), "response": result.get("response"),
             "model_used": result.get("model_used"), "model_name": result.get("model_name"),
@@ -360,7 +409,8 @@ async def regenerate_with_next_model(req: RegenerateRequest):
                            system_prompt=req.system_prompt, exclude_models=tried,
                            api_key_override=req.api_key_override, provider=req.provider,
                            temperature=req.temperature, stream=req.stream,
-                           skip_patterns=True)
+                           skip_patterns=True,
+                           model_preference=req.model_preference or "auto")
     return await chat_endpoint(chat_req)
 
 app.include_router(api_router, prefix="/api")

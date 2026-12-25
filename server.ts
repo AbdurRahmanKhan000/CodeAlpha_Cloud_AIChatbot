@@ -10,7 +10,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { executeOrchestratedChat, executeOrchestratedChatStream, classifyPromptIntent, rankedModelsForIntent, MODEL_CATALOG, FREE_GATEWAYS, detectProviderFromKey, allModels } from './src/orchestrator.ts';
+import { executeOrchestratedChat, executeOrchestratedChatStream, classifyPromptIntent, rankedModelsForIntent, MODEL_CATALOG, FREE_GATEWAYS, detectProviderFromKey, allModels, boosterStatus, gatewaySpec, testOwnKey } from './src/orchestrator.ts';
 import { recordFeedback, scoreboardSnapshot, breakerSnapshot } from './src/adaptive.ts';
 export { detectProviderFromKey };
 
@@ -251,7 +251,7 @@ app.get('/api/health', (req: Request, res: Response) => {
   res.json({
     status: 'operational',
     engine: 'arkAI Orchestrated Chatbot',
-    version: '5.1.0',
+    version: '6.0.0',
     api_key_required: false,
     gateways: Object.keys(FREE_GATEWAYS),
     models_count: allModels().length,
@@ -266,6 +266,32 @@ app.get('/api/health', (req: Request, res: Response) => {
 app.get('/api/models', (req: Request, res: Response) => {
   const models = allModels();
   res.json({ count: models.length, models, gateways: Object.keys(FREE_GATEWAYS) });
+});
+
+function modelStatusList() {
+  const benched: Record<string, { benched_for_s: number }> = breakerSnapshot() as any;
+  return allModels().map(m => ({
+    id: m.id, name: m.name, gateway: m.gateway,
+    gateway_name: (() => { try { return gatewaySpec(m.gateway).name; } catch { return m.gateway; } })(),
+    badge: m.badge, provider_family: m.providerFamily, strengths: m.strengths,
+    kind: (m.gateway.startsWith('house_') || m.gateway === 'llm7_key') ? 'booster' : 'free',
+    configured: true, benched: Boolean(benched[m.id]),
+    benched_for_s: benched[m.id]?.benched_for_s ?? null,
+  }));
+}
+
+// Safe public status for Settings > About (env var names only, never values)
+app.get('/api/status', (req: Request, res: Response) => {
+  const models = modelStatusList();
+  res.json({ status: 'operational', version: '6.0.0', api_key_required: false,
+    models_count: models.length, models, boosters: boosterStatus(),
+    learning: scoreboardSnapshot() });
+});
+
+// Validate a user's own key (never stored or logged)
+app.post('/api/test-key', async (req: Request, res: Response) => {
+  const result = await testOwnKey(String(req.body?.api_key || ''), String(req.body?.provider || ''));
+  res.json(result);
 });
 
 // Anonymous aggregate learning: thumbs up/down + regenerate-away signals.
@@ -374,7 +400,7 @@ async function handleChat(req: Request, res: Response, forceRegenerate = false) 
         messages: [...history, { role: 'user', content: userQuery }],
         intent: category, excludeModels: exclude,
         apiKeyOverride: ownKey, provider: body.provider,
-        systemPrompt: body.system_prompt, temperature: body.temperature ?? 0.7,
+        systemPrompt: body.system_prompt, temperature: body.temperature ?? 0.7, modelPreference: body.model_preference || 'auto',
       })) {
         if (ev.type === 'done') {
           send({ ...ev, prompt_type: category, assigned_model: assignedModel, routing_time_ms: routingTimeMs, latency_ms: ev.total_latency_ms });
@@ -394,7 +420,7 @@ async function handleChat(req: Request, res: Response, forceRegenerate = false) 
       messages: [...history, { role: 'user', content: userQuery }],
       intent: category, excludeModels: exclude,
       apiKeyOverride: ownKey, provider: body.provider,
-      systemPrompt: body.system_prompt, temperature: body.temperature ?? 0.7,
+      systemPrompt: body.system_prompt, temperature: body.temperature ?? 0.7, modelPreference: body.model_preference || 'auto',
     });
     const elapsedMs = Number(process.hrtime.bigint() - start) / 1_000_000;
     return res.json({

@@ -52,9 +52,9 @@ class TestReadinessAudit(unittest.TestCase):
         self.assertGreater(len(COMPILED_MATH_REGEX), 0)
         self.assertGreater(len(COMPILED_CREATIVE_REGEX), 0)
         cases = [
-            ("Write an asynchronous FastAPI websocket handler in Python", "code", "llm7/deepseek-v4-flash"),
-            ("Solve the system of linear equations using Gaussian elimination step by step", "math_logic", "llm7/deepseek-v4-flash"),
-            ("Draft a persuasive marketing email announcing the launch of arkAI", "creative", "llm7/glm-5.3-flash"),
+            ("Write an asynchronous FastAPI websocket handler in Python", "code", "pollinations/gpt-oss-20b"),
+            ("Solve the system of linear equations using Gaussian elimination step by step", "math_logic", "pollinations/gpt-oss-20b"),
+            ("Draft a persuasive marketing email announcing the launch of arkAI", "creative", "pollinations/gpt-oss-20b"),
             ("Who was Leonardo da Vinci and what were his main inventions?", "general", "pollinations/gpt-oss-20b"),
         ]
         for q, cat_exp, model_exp in cases:
@@ -77,8 +77,8 @@ class TestReadinessAudit(unittest.TestCase):
         self.assertIn("Download as PDF", app_tsx)
         self.assertIn("Download as Word", app_tsx)
         self.assertIn("Model used:", app_tsx)
-        self.assertIn("arkAI Models (Recommended)", app_tsx)
-        self.assertIn("Use My Own API Key", app_tsx)
+        self.assertIn("arkAI Models (recommended)", app_tsx)
+        self.assertIn("Use my own API key", app_tsx)
         self.assertNotIn("Vercel Deployment & Key Safety Guide", app_tsx)
         export_ts = open(os.path.join(root_dir, 'src', 'export.ts'), encoding='utf-8').read()
         self.assertIn("downloadAnswerPdf", export_ts)

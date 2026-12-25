@@ -34,10 +34,24 @@ import {
   Square,
   ArrowDown,
   MoreHorizontal,
-  AlertTriangle
+  AlertTriangle,
+  Monitor,
+  Palette,
+  ShieldCheck,
+  Info,
+  User,
+  Upload,
+  WifiOff,
+  Keyboard
 } from 'lucide-react';
 import { downloadAnswerPdf, downloadAnswerDocx } from './export.ts';
 import MarkdownMessage from './Markdown.tsx';
+import {
+  UserSettings, SYSTEM_PRESETS, STORAGE_KEYS, LEGACY_STORAGE_KEYS,
+  migrateSettings, resolveTheme, detectProviderClient, PROVIDER_OPTIONS,
+  validateImport, exportAllMarkdown, parseDrafts, formatBytes,
+  ThemePreference, ModelPreference,
+} from './settings.ts';
 
 interface ChatMessage {
   id: string;
@@ -71,79 +85,62 @@ interface Conversation {
   messages: ChatMessage[];
 }
 
-interface UserSettings {
-  mode: 'arkai' | 'ownkey';
-  provider: 'auto' | 'gemini' | 'openai' | 'claude' | 'grok' | 'deepseek' | 'meta' | 'qwen' | 'openrouter';
-  apiKey: string;
-  systemPromptPreset: 'concise' | 'developer' | 'support' | 'custom';
-  customPrompt: string;
-  temperature: number;
-  responseDepth: 'detailed' | 'concise';
-  allowServerKeyFallback: boolean;
+
+const STORAGE_KEY_SESSIONS = STORAGE_KEYS.sessions;
+const STORAGE_KEY_SETTINGS = STORAGE_KEYS.settings;
+const STORAGE_KEY_THEME = STORAGE_KEYS.theme;
+
+function loadMigratedSettings(): UserSettings {
+  try {
+    const v6 = localStorage.getItem(STORAGE_KEYS.settings);
+    if (v6) return migrateSettings(JSON.parse(v6), localStorage.getItem(STORAGE_KEYS.theme));
+    const v5 = localStorage.getItem(LEGACY_STORAGE_KEYS.settings);
+    // v5 -> v6 migration: chats, key, persona and theme are preserved.
+    return migrateSettings(v5 ? JSON.parse(v5) : null, localStorage.getItem(LEGACY_STORAGE_KEYS.theme));
+  } catch {
+    return migrateSettings(null, null);
+  }
 }
 
-const SYSTEM_PRESETS: Record<string, string> = {
-  developer: 'You are arkAI, an ultra-capable, professional, and intelligent commercial AI assistant. Provide rich, thorough, and highly articulate answers. When generating code, always provide complete, production-grade files with clean styling, responsive layout, and step-by-step instructions. Never give truncated or overly brief responses.',
-  concise: 'You are arkAI, an ultra-capable commercial AI assistant. Keep responses direct, structured, articulate, and to the point. Format code snippets with markdown syntax.',
-  support: 'You are arkAI Enterprise Customer Support. Be courteous, empathetic, structured, and guide the user through operational troubleshooting.'
-};
-
-const STORAGE_KEY_SESSIONS = 'arkai_sessions_v5';
-const STORAGE_KEY_SETTINGS = 'arkai_settings_v5';
-const STORAGE_KEY_THEME = 'arkai_theme_v5';
+function loadMigratedSessions(): Conversation[] | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.sessions) || localStorage.getItem(LEGACY_STORAGE_KEYS.sessions);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed.map((c: any) => ({
+        ...c,
+        messages: Array.isArray(c.messages)
+          ? c.messages.map((m: any) => ({ ...m, isStreaming: false }))
+          : [],
+      }));
+    }
+  } catch { /* fall through to fresh state */ }
+  return null;
+}
 
 export default function App() {
   // Navigation View: 'chat' or 'settings'
   const [currentView, setCurrentView] = useState<'chat' | 'settings'>('chat');
   const [showKeyPassword, setShowKeyPassword] = useState(false);
 
-  // Theme state
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    return (localStorage.getItem(STORAGE_KEY_THEME) as 'dark' | 'light') || 'dark';
-  });
+  // Settings state (migrated from v5 without losing chats or keys)
+  const [settings, setSettings] = useState<UserSettings>(loadMigratedSettings);
+  const [systemDark, setSystemDark] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+  const theme: 'dark' | 'light' = resolveTheme(settings.themePreference, systemDark);
+  const setThemePreference = (pref: ThemePreference) =>
+    setSettings(st => ({ ...st, themePreference: pref }));
 
   // Sidebar & Modal states
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 768);
 
-  // Settings state: Universal provider & key with no model selection required
-  const [settings, setSettings] = useState<UserSettings>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_SETTINGS);
-      if (saved) return JSON.parse(saved);
-    } catch (e) {
-      console.warn('Failed to parse saved settings:', e);
-    }
-    return {
-      mode: 'arkai',
-      provider: 'auto',
-      apiKey: '',
-      systemPromptPreset: 'developer',
-      customPrompt: SYSTEM_PRESETS.developer,
-      temperature: 0.7,
-      responseDepth: 'detailed',
-      allowServerKeyFallback: true
-    };
-  });
 
-  // Conversations state (LocalStorage backed)
+  // Conversations state (LocalStorage backed, v5 migrated)
   const [conversations, setConversations] = useState<Conversation[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_SESSIONS);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {
-      console.warn('Failed to parse conversations:', e);
-    }
-    return [
-      {
-        id: `conv_${Date.now()}`,
-        title: 'New conversation',
-        createdAt: Date.now(),
-        messages: []
-      }
-    ];
+    const migrated = loadMigratedSessions();
+    if (migrated) return migrated;
+    return [{ id: `conv_${Date.now()}`, title: 'New conversation', createdAt: Date.now(), messages: [] }];
   });
 
   const [activeConvId, setActiveConvId] = useState<string>(() => conversations[0]?.id || `conv_${Date.now()}`);
@@ -164,6 +161,20 @@ export default function App() {
   const [convMenuId, setConvMenuId] = useState<string | null>(null);
   const [streamingId, setStreamingId] = useState<string | null>(null);
   const [showScrollBtn, setShowScrollBtn] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<'general' | 'models' | 'personalization' | 'appearance' | 'data' | 'about'>('general');
+  const [isOnline, setIsOnline] = useState<boolean>(() => typeof navigator === 'undefined' ? true : navigator.onLine);
+  const [toast, setToast] = useState<string | null>(null);
+  const [testKeyState, setTestKeyState] = useState<{ busy: boolean; ok?: boolean; message?: string }>({ busy: false });
+  const [statusInfo, setStatusInfo] = useState<any>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
+  const draftsRef = useRef<Record<string, string>>(parseDrafts(localStorage.getItem(STORAGE_KEYS.drafts)));
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = (message: string) => {
+    setToast(message);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 4200);
+  };
   const abortRef = useRef<AbortController | null>(null);
   const stickRef = useRef(true);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -174,9 +185,28 @@ export default function App() {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
+  // Follow the operating-system theme when preference is "system"
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!mq) return;
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  // Offline / online awareness (banner + recovery toast)
+  useEffect(() => {
+    const goOnline = () => { setIsOnline(true); showToast('Back online. arkAI can answer again.'); };
+    const goOffline = () => setIsOnline(false);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => { window.removeEventListener('online', goOnline); window.removeEventListener('offline', goOffline); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Sync theme to root class and localStorage
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY_THEME, theme);
+    localStorage.setItem(STORAGE_KEY_THEME, settings.themePreference);
     if (theme === 'dark') {
       document.documentElement.classList.add('dark');
       document.documentElement.setAttribute('data-theme', 'dark');
@@ -198,10 +228,10 @@ export default function App() {
 
   // Auto-scroll message feed (only while the user is following the bottom)
   useEffect(() => {
-    if (stickRef.current) {
+    if (settings.autoScroll && stickRef.current) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
     }
-  }, [messages, isSending]);
+  }, [messages, isSending, settings.autoScroll]);
 
   const handleThreadScroll = () => {
     const el = scrollRef.current;
@@ -225,6 +255,29 @@ export default function App() {
     }
   }, [inputQuery]);
 
+  // Restore the saved draft whenever the active conversation changes
+  useEffect(() => {
+    setInputQuery(draftsRef.current[activeConvId] || '');
+  }, [activeConvId]);
+
+  const saveDraft = (convId: string, text: string) => {
+    if (text) draftsRef.current[convId] = text;
+    else delete draftsRef.current[convId];
+    try { localStorage.setItem(STORAGE_KEYS.drafts, JSON.stringify(draftsRef.current)); } catch { /* storage full: draft stays in memory */ }
+  };
+
+  // Keyboard shortcuts: Ctrl/Cmd+K new chat, Ctrl/Cmd+, settings
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      if (e.key.toLowerCase() === 'k') { e.preventDefault(); startNewChat(); }
+      if (e.key === ',') { e.preventDefault(); if (window.innerWidth < 768) setSidebarOpen(false); setCurrentView(v => v === 'settings' ? 'chat' : 'settings'); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const startNewChat = () => {
     setCurrentView('chat');
     const newId = `conv_${Date.now()}`;
@@ -236,7 +289,6 @@ export default function App() {
     };
     setConversations(prev => [newConv, ...prev]);
     setActiveConvId(newId);
-    setInputQuery('');
     if (textareaRef.current) {
       textareaRef.current.focus();
     }
@@ -401,8 +453,13 @@ export default function App() {
   const handleSendMessage = async (textToSend?: string) => {
     const query = (textToSend || inputQuery).trim();
     if (!query || isSending) return;
+    if (!isOnline) {
+      showToast('You are offline. Your draft is saved - send it when the connection returns.');
+      return;
+    }
 
     setInputQuery('');
+    saveDraft(activeConvId, '');
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
     }
@@ -445,6 +502,7 @@ export default function App() {
         system_prompt: settings.customPrompt,
         api_key_override: settings.mode === 'ownkey' ? (settings.apiKey || undefined) : undefined,
         temperature: settings.temperature,
+        model_preference: settings.modelPreference,
         history: messages.slice(-6).map(m => ({
           role: m.role === 'user' ? 'user' : 'model',
           content: m.content
@@ -459,9 +517,44 @@ export default function App() {
           ? (aborted ? m.content : m.content)
           : aborted
             ? '_Generation stopped._'
-            : `I encountered an issue processing your request: ${err.message || 'Server connection error'}. Please try again.`,
+            : `I could not reach the AI models just now (${err.message || 'connection error'}). Your question is saved below - press Retry, or check your connection and try again.`,
         source: aborted ? m.source : 'error',
+        notice: aborted ? undefined : 'Retry is available under this message. Your prompt was not lost.',
       }));
+    } finally {
+      setIsSending(false);
+      setStreamingId(null);
+      abortRef.current = null;
+    }
+  };
+
+  // Retry a failed answer in place (prompt preserved, no duplicate user msg)
+  const handleRetryFailed = async (msg: ChatMessage) => {
+    const query = (msg.prompt || '').trim();
+    if (!query || streamingId) return;
+    if (!isOnline) { showToast('You are offline. Retry when the connection returns.'); return; }
+    setStreamingId(msg.id);
+    setIsSending(true);
+    patchMessage(activeConvId, msg.id, { content: '', isStreaming: true, notice: undefined, source: 'ai' });
+    try {
+      const data = await streamIntoMessage(activeConvId, msg.id, '/api/chat', {
+        message: query,
+        provider: settings.mode === 'ownkey' && settings.provider !== 'auto' ? settings.provider : undefined,
+        system_prompt: settings.customPrompt,
+        api_key_override: settings.mode === 'ownkey' ? (settings.apiKey || undefined) : undefined,
+        temperature: settings.temperature,
+        model_preference: settings.modelPreference,
+        history: messages.filter(m => m.id !== msg.id).slice(-6).map(m => ({
+          role: m.role === 'user' ? 'user' : 'model', content: m.content,
+        })),
+      });
+      finalizeStreamedMessage(activeConvId, msg.id, data, query);
+    } catch (err: any) {
+      patchMessage(activeConvId, msg.id, {
+        isStreaming: false, source: 'error',
+        content: `Still could not reach the AI models (${err.message || 'connection error'}). Your question is saved - press Retry again in a moment.`,
+        notice: 'Retry is available under this message. Your prompt was not lost.',
+      });
     } finally {
       setIsSending(false);
       setStreamingId(null);
@@ -506,6 +599,7 @@ export default function App() {
         system_prompt: settings.customPrompt,
         api_key_override: settings.mode === 'ownkey' ? (settings.apiKey || undefined) : undefined,
         temperature: settings.temperature,
+        model_preference: settings.modelPreference,
         history: messages.slice(-6).map(m => ({
           role: m.role === 'user' ? 'user' : 'model',
           content: m.content
@@ -564,10 +658,104 @@ export default function App() {
   const clearAllData = () => setShowClearConfirm(true);
 
   const performClearAll = () => {
-    localStorage.removeItem(STORAGE_KEY_SESSIONS);
-    localStorage.removeItem(STORAGE_KEY_SETTINGS);
-    window.location.reload();
+    setShowClearConfirm(false);
+    for (const k of [...Object.values(STORAGE_KEYS), ...Object.values(LEGACY_STORAGE_KEYS)]) {
+      localStorage.removeItem(k);
+    }
+    draftsRef.current = {};
+    const freshId = `conv_${Date.now()}`;
+    setConversations([{ id: freshId, title: 'New conversation', createdAt: Date.now(), messages: [] }]);
+    setActiveConvId(freshId);
+    setSettings(migrateSettings(null, null));
+    setInputQuery('');
+    setCurrentView('chat');
+    showToast('All conversations, settings and drafts were cleared from this browser.');
   };
+
+  const downloadTextFile = (content: string, fileName: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportAll = (format: 'json' | 'md') => {
+    if (format === 'json') {
+      downloadTextFile(JSON.stringify({ app: 'arkAI', version: '6.0.0', exportedAt: new Date().toISOString(), conversations }, null, 2),
+        `arkAI_all_chats_${Date.now()}.json`, 'application/json');
+    } else {
+      downloadTextFile(exportAllMarkdown(conversations), `arkAI_all_chats_${Date.now()}.md`, 'text/markdown');
+    }
+    showToast('All chats exported. Keep the file somewhere safe - it contains your conversations.');
+  };
+
+  const handleImportFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const imported = validateImport(JSON.parse(text));
+      setConversations(prev => [...imported, ...prev]);
+      setActiveConvId(imported[0].id);
+      setCurrentView('chat');
+      showToast(`Imported ${imported.length} conversation${imported.length === 1 ? '' : 's'}.`);
+    } catch (err: any) {
+      showToast(err?.message || 'That file could not be imported. Nothing was changed.');
+    }
+  };
+
+  const handleTestKey = async () => {
+    if (!settings.apiKey.trim()) {
+      setTestKeyState({ busy: false, ok: false, message: 'Paste an API key first, then test the connection.' });
+      return;
+    }
+    setTestKeyState({ busy: true });
+    try {
+      const res = await fetch('/api/test-key', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          api_key: settings.apiKey.trim(),
+          provider: settings.provider === 'auto' ? undefined : settings.provider,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw new Error(`Server returned ${res.status}`);
+      setTestKeyState({ busy: false, ok: Boolean(data.ok), message: String(data.message || '') });
+    } catch (err: any) {
+      setTestKeyState({ busy: false, ok: false, message: `Could not test the key (${err.message || 'connection error'}). Check your connection and try again.` });
+    }
+  };
+
+  const loadStatus = async () => {
+    setStatusError(null);
+    try {
+      const res = await fetch('/api/status');
+      if (!res.ok) throw new Error(`Server returned ${res.status}`);
+      setStatusInfo(await res.json());
+    } catch (err: any) {
+      setStatusError(`Model status could not be loaded (${err.message || 'connection error'}). Chat still works - try Refresh.`);
+    }
+  };
+
+  useEffect(() => {
+    if (currentView === 'settings' && settingsSection === 'about' && !statusInfo) loadStatus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentView, settingsSection]);
+
+  const storageUsageBytes = (() => {
+    try {
+      let total = 0;
+      for (const k of [...Object.values(STORAGE_KEYS), ...Object.values(LEGACY_STORAGE_KEYS)]) {
+        const v = localStorage.getItem(k);
+        if (v) total += (k.length + v.length) * 2;
+      }
+      return total;
+    } catch { return 0; }
+  })();
 
   return (
     <div className={`flex h-screen w-screen overflow-hidden ${theme === 'dark' ? 'bg-[#09090b] text-zinc-100' : 'bg-[#ffffff] text-zinc-900'} font-sans antialiased`}>
@@ -716,7 +904,7 @@ export default function App() {
           {/* Bottom Actions Footer */}
           <div className={`p-3 border-t space-y-2 ${theme === 'dark' ? 'border-zinc-800/80 bg-[#0e0e11]' : 'border-zinc-200 bg-[#f9f9fb]'}`}>
             <button
-              onClick={() => setCurrentView('settings')}
+              onClick={() => { if (window.innerWidth < 768) setSidebarOpen(false); setCurrentView('settings'); }}
               className={`w-full flex items-center justify-between text-xs p-2 rounded-lg transition-colors ${
                 currentView === 'settings'
                   ? 'bg-zinc-800 text-white font-medium shadow-sm'
@@ -732,11 +920,12 @@ export default function App() {
 
             <div className="flex items-center justify-between pt-1">
               <button
-                onClick={() => setTheme(t => (t === 'dark' ? 'light' : 'dark'))}
+                onClick={() => setThemePreference(settings.themePreference === 'dark' ? 'light' : settings.themePreference === 'light' ? 'system' : 'dark')}
                 className="flex items-center gap-2 text-xs text-zinc-400 hover:text-zinc-200 p-1.5 rounded-lg hover:bg-zinc-800/60 transition-colors"
+                aria-label={`Theme: ${settings.themePreference}. Activate to change.`}
               >
-                {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-                <span>{theme === 'dark' ? 'Light mode' : 'Dark mode'}</span>
+                {settings.themePreference === 'system' ? <Monitor className="w-4 h-4" /> : theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                <span>{settings.themePreference === 'system' ? 'System theme' : theme === 'dark' ? 'Light mode' : 'Dark mode'}</span>
               </button>
             </div>
           </div>
@@ -835,258 +1024,423 @@ export default function App() {
           </div>
         </header>
 
+        {!isOnline && (
+          <div className="flex items-center gap-2 px-4 py-2 text-xs font-medium bg-amber-500/15 text-amber-600 dark:text-amber-400 border-b border-amber-500/30" role="alert">
+            <WifiOff className="w-4 h-4 shrink-0" />
+            <span>You are offline. Drafts and chats are saved in this browser; sending resumes when the connection returns.</span>
+          </div>
+        )}
+        {toast && (
+          <div className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-[99998] max-w-md w-[calc(100%-2rem)] px-4 py-3 rounded-xl border shadow-2xl text-xs leading-relaxed ${theme === 'dark' ? 'bg-zinc-900 border-zinc-700 text-zinc-100' : 'bg-white border-zinc-300 text-zinc-900'}`} role="status" aria-live="polite">
+            {toast}
+          </div>
+        )}
+
         {currentView === 'settings' ? (
           /* ============================================================== */
-          /* FULL DEDICATED SETTINGS PAGE                                  */
+          /* SETTINGS (ChatGPT/Gemini-style sectioned, full-screen)         */
           /* ============================================================== */
-          <div className="flex-1 overflow-y-auto px-4 md:px-8 py-6 max-w-4xl mx-auto w-full space-y-6">
-            {/* Page Header */}
-            <div className={`flex items-center justify-between border-b pb-4 ${theme === 'dark' ? 'border-zinc-800/80' : 'border-zinc-200'}`}>
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={() => setCurrentView('chat')}
-                  className={`px-3 py-1.5 rounded-lg border transition-colors flex items-center gap-1.5 text-xs font-medium ${
-                    theme === 'dark'
-                      ? 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:text-white hover:bg-zinc-800'
-                      : 'border-zinc-200 bg-white text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100 shadow-xs'
-                  }`}
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  <span>Back to Chat</span>
-                </button>
-                <div>
-                  <h1 className={`text-xl font-bold tracking-tight flex items-center gap-2 ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>
-                    <Sliders className="w-5 h-5 text-indigo-500" />
-                    <span>arkAI System Settings</span>
-                  </h1>
-                  <p className={`text-xs ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`}>
-                    Choose arkAI's free orchestrated models or your own API key, plus persona and creativity controls.
-                  </p>
+          <div className="flex-1 overflow-y-auto">
+            <div className="max-w-5xl mx-auto w-full px-4 md:px-8 py-6">
+              <div className={`flex items-center justify-between border-b pb-4 mb-5 ${theme === 'dark' ? 'border-zinc-800/80' : 'border-zinc-200'}`}>
+                <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    onClick={() => setCurrentView('chat')}
+                    className={`px-3 py-1.5 rounded-lg border transition-colors flex items-center gap-1.5 text-xs font-medium shrink-0 ${theme === 'dark' ? 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:text-white hover:bg-zinc-800' : 'border-zinc-200 bg-white text-zinc-700 hover:text-zinc-950 hover:bg-zinc-100 shadow-xs'}`}
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span>Back to Chat</span>
+                  </button>
+                  <div className="min-w-0">
+                    <h1 className={`text-xl font-bold tracking-tight flex items-center gap-2 ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>
+                      <Sliders className="w-5 h-5 text-indigo-500" />
+                      <span>Settings</span>
+                    </h1>
+                    <p className={`text-xs truncate ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`}>
+                      Changes save automatically in this browser.
+                    </p>
+                  </div>
                 </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-500 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-full">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Settings Active
-                </span>
                 <button
                   onClick={() => setCurrentView('chat')}
-                  className={`p-2 rounded-lg border transition-colors ${theme === 'dark' ? 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white hover:bg-zinc-800' : 'border-zinc-200 bg-white text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100'}`}
+                  className={`p-2 rounded-lg border transition-colors shrink-0 ${theme === 'dark' ? 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white hover:bg-zinc-800' : 'border-zinc-200 bg-white text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100'}`}
                   title="Close settings (back to chat)"
+                  aria-label="Close settings"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
-            </div>
 
-            {/* Section 1: AI Source - arkAI models OR your own API key */}
-            <div className={`p-5 rounded-2xl border ${theme === 'dark' ? 'bg-[#121215] border-zinc-800/80' : 'bg-white border-zinc-200 shadow-xs'}`}>
-              <div className="flex items-center justify-between mb-2">
-                <div className="flex items-center gap-2">
-                  <Cpu className="w-4 h-4 text-indigo-500" />
-                  <h2 className={`text-sm font-semibold ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>AI Source</h2>
-                </div>
-                <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-500 border border-indigo-500/20 font-semibold">
-                  {settings.mode === 'ownkey' ? 'Your API key' : 'Free · No key needed'}
-                </span>
-              </div>
-              <p className={`text-xs mb-4 leading-relaxed ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`}>
-                Choose where answers come from. By default arkAI orchestrates free AI models for you - no account, no API key, no cost.
-              </p>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
-                <button
-                  onClick={() => setSettings(st => ({ ...st, mode: 'arkai' }))}
-                  className={`text-left p-4 rounded-xl border transition-all ${settings.mode === 'arkai' ? 'border-indigo-500 bg-indigo-500/10' : theme === 'dark' ? 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700' : 'border-zinc-200 bg-zinc-50 hover:border-zinc-300'}`}
-                >
-                  <div className="flex items-center gap-2 mb-1">
-                    <Sparkles className="w-4 h-4 text-indigo-500" />
-                    <span className={`text-xs font-semibold ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>arkAI Models (Recommended)</span>
-                    {settings.mode === 'arkai' && <CheckCircle2 className="w-4 h-4 text-emerald-500 ml-auto" />}
-                  </div>
-                  <p className={`text-[11px] leading-relaxed ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`}>
-                    Free orchestrated access to the best available models (GPT-OSS, DeepSeek, GLM & more). arkAI picks the best model for each question in under 2ms and fails over automatically.
-                  </p>
-                </button>
-
-                <button
-                  onClick={() => setSettings(st => ({ ...st, mode: 'ownkey' }))}
-                  className={`text-left p-4 rounded-xl border transition-all ${settings.mode === 'ownkey' ? 'border-indigo-500 bg-indigo-500/10' : theme === 'dark' ? 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700' : 'border-zinc-200 bg-zinc-50 hover:border-zinc-300'}`}
-                >
-                  <div className="flex items-center gap-2 mb-1">
-                    <Key className="w-4 h-4 text-indigo-500" />
-                    <span className={`text-xs font-semibold ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>Use My Own API Key</span>
-                    {settings.mode === 'ownkey' && <CheckCircle2 className="w-4 h-4 text-emerald-500 ml-auto" />}
-                  </div>
-                  <p className={`text-[11px] leading-relaxed ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`}>
-                    Only the models available in your own API account will be used - nothing else. Best if you have a paid plan with a specific provider.
-                  </p>
-                </button>
-              </div>
-
-              {settings.mode === 'ownkey' && (
-                <div className="space-y-3 mb-4">
-                  <div className="relative">
-                    <input
-                      type={showKeyPassword ? 'text' : 'password'}
-                      placeholder="Paste your API key (e.g. sk-..., AIza..., xai-..., sk-ant-..., gsk_...)"
-                      value={settings.apiKey}
-                      onChange={e => setSettings(st => ({ ...st, apiKey: e.target.value }))}
-                      className={`w-full rounded-lg pl-3 pr-10 py-2.5 text-xs font-mono outline-none border transition-colors ${theme === 'dark' ? 'bg-zinc-900 border-zinc-800 text-zinc-100 focus:border-indigo-500' : 'bg-zinc-50 border-zinc-300 text-zinc-900 focus:border-indigo-600'}`}
-                    />
-                    <button type="button" onClick={() => setShowKeyPassword(p => !p)} className="absolute right-3 top-2.5 text-zinc-400 hover:text-zinc-200">
-                      {showKeyPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  <div>
-                    <label className={`block text-xs font-semibold mb-1.5 ${theme === 'dark' ? 'text-zinc-300' : 'text-zinc-700'}`}>Provider (auto-detected from your key)</label>
-                    <select
-                      value={settings.provider}
-                      onChange={e => setSettings(st => ({ ...st, provider: e.target.value as any }))}
-                      className={`w-full rounded-lg px-3 py-2 text-xs outline-none border ${theme === 'dark' ? 'bg-zinc-900 border-zinc-800 text-zinc-100 focus:border-indigo-500' : 'bg-zinc-50 border-zinc-300 text-zinc-900 focus:border-indigo-600'}`}
+              <div className="flex flex-col md:flex-row gap-5 items-start">
+                {/* Section navigation: left rail on desktop, top tabs on mobile */}
+                <nav aria-label="Settings sections" className="w-full md:w-52 shrink-0 flex md:flex-col gap-1 overflow-x-auto md:overflow-visible pb-1 md:pb-0 md:sticky md:top-0">
+                  {([
+                    ['general', 'General', Sliders],
+                    ['models', 'Models & API Keys', Cpu],
+                    ['personalization', 'Personalization', User],
+                    ['appearance', 'Appearance', Palette],
+                    ['data', 'Data & Privacy', ShieldCheck],
+                    ['about', 'About', Info],
+                  ] as const).map(([id, label, Icon]) => (
+                    <button
+                      key={id}
+                      onClick={() => setSettingsSection(id)}
+                      aria-current={settingsSection === id ? 'page' : undefined}
+                      className={`flex items-center gap-2 px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                        settingsSection === id
+                          ? 'bg-indigo-500/15 text-indigo-500 border border-indigo-500/30'
+                          : theme === 'dark'
+                          ? 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 border border-transparent'
+                          : 'text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 border border-transparent'
+                      }`}
                     >
-                      <option value="auto">Auto-Detect Provider (Recommended)</option>
-                      <option value="openai">OpenAI ChatGPT</option>
-                      <option value="claude">Anthropic Claude</option>
-                      <option value="gemini">Google Gemini</option>
-                      <option value="grok">xAI Grok</option>
-                      <option value="deepseek">DeepSeek</option>
-                      <option value="meta">Meta LLaMA (Groq)</option>
-                      <option value="qwen">Alibaba Qwen</option>
-                      <option value="openrouter">OpenRouter</option>
-                    </select>
-                    <p className={`text-[11px] mt-2 ${theme === 'dark' ? 'text-zinc-500' : 'text-zinc-500'}`}>
-                      Your key is stored only in this browser and sent only to that provider. arkAI's free models are not used in this mode.
-                    </p>
-                  </div>
-                </div>
-              )}
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </nav>
 
-              <div className={`pt-3 border-t ${theme === 'dark' ? 'border-zinc-800/60' : 'border-zinc-200'}`}>
-                <label className={`block text-xs font-semibold mb-1.5 ${theme === 'dark' ? 'text-zinc-300' : 'text-zinc-700'}`}>Response Depth & Detail</label>
-                <select
-                  value={settings.responseDepth}
-                  onChange={e => {
-                    const depth = e.target.value as 'detailed' | 'concise';
-                    setSettings(st => ({ ...st, responseDepth: depth, customPrompt: depth === 'detailed' ? SYSTEM_PRESETS.developer : SYSTEM_PRESETS.concise }));
-                  }}
-                  className={`w-full sm:w-1/2 rounded-lg px-3 py-2 text-xs outline-none border ${theme === 'dark' ? 'bg-zinc-900 border-zinc-800 text-zinc-100 focus:border-indigo-500' : 'bg-zinc-50 border-zinc-300 text-zinc-900 focus:border-indigo-600'}`}
-                >
-                  <option value="detailed">Comprehensive & Detailed</option>
-                  <option value="concise">Concise & Structured</option>
-                </select>
-              </div>
-            </div>
+                <div className="flex-1 min-w-0 w-full space-y-5">
+                  {settingsSection === 'general' && (
+                    <section className={`p-5 rounded-2xl border ${theme === 'dark' ? 'bg-[#121215] border-zinc-800/80' : 'bg-white border-zinc-200 shadow-xs'}`} aria-label="General settings">
+                      <h2 className={`text-sm font-semibold mb-1 ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>General</h2>
+                      <p className={`text-xs mb-4 ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`}>How arkAI chooses models and behaves while you chat.</p>
 
-            {/* Section 2: How orchestration works */}
-            <div className={`p-5 rounded-2xl border ${theme === 'dark' ? 'bg-[#121215] border-zinc-800/80' : 'bg-white border-zinc-200 shadow-xs'}`}>
-              <div className="flex items-center gap-2 mb-3">
-                <Zap className="w-4 h-4 text-amber-500" />
-                <h2 className={`text-sm font-semibold ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>How arkAI Picks Your Model</h2>
-              </div>
-              <div className={`space-y-2.5 text-xs leading-relaxed ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`}>
-                <p><strong className={theme === 'dark' ? 'text-zinc-200' : 'text-zinc-800'}>1. Instant routing (&lt;2ms).</strong> Every question is classified locally - code, maths & logic, creative, or general - and matched to the model that is best at it.</p>
-                <p><strong className={theme === 'dark' ? 'text-zinc-200' : 'text-zinc-800'}>2. Automatic failover.</strong> If a model is busy or rate-limited, arkAI instantly cascades to the next best model. Your conversation never drops.</p>
-                <p><strong className={theme === 'dark' ? 'text-zinc-200' : 'text-zinc-800'}>3. Regenerate = a different model.</strong> Not happy with an answer? Regenerate re-asks the same question on the next best model that hasn't answered it yet.</p>
-                <p><strong className={theme === 'dark' ? 'text-zinc-200' : 'text-zinc-800'}>4. Always labelled.</strong> Every reply shows exactly which model produced it, at the end of the answer.</p>
-              </div>
-            </div>
+                      <label className={`block text-xs font-semibold mb-1.5 ${theme === 'dark' ? 'text-zinc-300' : 'text-zinc-700'}`}>Model preference</label>
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mb-1" role="radiogroup" aria-label="Model preference">
+                        {([
+                          ['auto', 'Auto', 'Best per question'],
+                          ['fast', 'Fast', 'Quickest first'],
+                          ['reasoning', 'Reasoning', 'Deep thinking'],
+                          ['coding', 'Coding', 'Code first'],
+                          ['creative', 'Creative', 'Writing first'],
+                        ] as Array<[ModelPreference, string, string]>).map(([id, label, hint]) => (
+                          <button
+                            key={id}
+                            role="radio"
+                            aria-checked={settings.modelPreference === id}
+                            onClick={() => setSettings(st => ({ ...st, modelPreference: id }))}
+                            className={`text-left p-3 rounded-xl border transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${settings.modelPreference === id ? 'border-indigo-500 bg-indigo-500/10' : theme === 'dark' ? 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700' : 'border-zinc-200 bg-zinc-50 hover:border-zinc-300'}`}
+                          >
+                            <span className={`block text-xs font-semibold ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>{label}</span>
+                            <span className={`block text-[10px] mt-0.5 ${theme === 'dark' ? 'text-zinc-500' : 'text-zinc-500'}`}>{hint}</span>
+                          </button>
+                        ))}
+                      </div>
+                      <p className={`text-[11px] mb-5 ${theme === 'dark' ? 'text-zinc-500' : 'text-zinc-500'}`}>Preference re-ranks the model cascade; automatic failover always stays on.</p>
 
-            {/* Section 3: System Persona & Instruction */}
-            <div className={`p-5 rounded-2xl border ${theme === 'dark' ? 'bg-[#121215] border-zinc-800/80' : 'bg-white border-zinc-200 shadow-xs'}`}>
-              <div className="flex items-center gap-2 mb-2">
-                <Sliders className="w-4 h-4 text-purple-500" />
-                <h2 className={`text-sm font-semibold ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>System Persona & Tuning</h2>
-              </div>
-
-              <div className="space-y-4">
-                <div>
-                  <label className={`block text-xs font-semibold mb-1.5 ${theme === 'dark' ? 'text-zinc-300' : 'text-zinc-700'}`}>Preset</label>
-                  <div className="grid grid-cols-3 gap-2">
-                    {(['developer', 'concise', 'support'] as const).map(preset => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setSettings(s => ({
-                          ...s,
-                          systemPromptPreset: preset,
-                          customPrompt: SYSTEM_PRESETS[preset]
-                        }))}
-                        className={`py-2 px-3 rounded-lg border text-xs font-medium capitalize transition-all ${
-                          settings.systemPromptPreset === preset
-                            ? 'border-indigo-500 bg-indigo-500/10 text-indigo-500 font-semibold'
-                            : theme === 'dark'
-                            ? 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
-                            : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100'
-                        }`}
+                      <label className={`block text-xs font-semibold mb-1.5 ${theme === 'dark' ? 'text-zinc-300' : 'text-zinc-700'}`}>Response depth</label>
+                      <select
+                        value={settings.responseDepth}
+                        onChange={e => {
+                          const depth = e.target.value as 'detailed' | 'concise';
+                          setSettings(st => ({ ...st, responseDepth: depth, systemPromptPreset: depth === 'detailed' ? 'developer' : 'concise', customPrompt: depth === 'detailed' ? SYSTEM_PRESETS.developer : SYSTEM_PRESETS.concise }));
+                        }}
+                        className={`w-full sm:w-1/2 rounded-lg px-3 py-2 text-xs outline-none border mb-5 ${theme === 'dark' ? 'bg-zinc-900 border-zinc-800 text-zinc-100 focus:border-indigo-500' : 'bg-zinc-50 border-zinc-300 text-zinc-900 focus:border-indigo-600'}`}
                       >
-                        {preset === 'developer' ? 'Developer (Thorough)' : preset}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                        <option value="detailed">Comprehensive & detailed</option>
+                        <option value="concise">Concise & structured</option>
+                      </select>
 
-                <div>
-                  <label className={`block text-xs font-semibold mb-1.5 ${theme === 'dark' ? 'text-zinc-300' : 'text-zinc-700'}`}>System Prompt Instruction</label>
-                  <textarea
-                    rows={4}
-                    value={settings.customPrompt}
-                    onChange={e => setSettings(s => ({ ...s, customPrompt: e.target.value, systemPromptPreset: 'custom' }))}
-                    className={`w-full rounded-lg p-3 text-xs outline-none focus:border-indigo-500 resize-none leading-relaxed border ${
-                      theme === 'dark' ? 'bg-zinc-900 border-zinc-800 text-zinc-200' : 'bg-zinc-50 border-zinc-300 text-zinc-900'
-                    }`}
-                  />
-                </div>
+                      {([
+                        ['enterToSend', 'Enter to send', 'On: Enter sends, Shift+Enter adds a new line. Off: Enter adds a new line, use the send button.'],
+                        ['autoScroll', 'Auto-scroll while answering', 'Follow the answer as it streams. Scrolling up always pauses following.'],
+                      ] as const).map(([field, label, hint]) => (
+                        <div key={field} className={`flex items-center justify-between gap-4 py-3 border-t ${theme === 'dark' ? 'border-zinc-800/60' : 'border-zinc-200'}`}>
+                          <div>
+                            <div className={`text-xs font-semibold ${theme === 'dark' ? 'text-zinc-200' : 'text-zinc-800'}`}>{label}</div>
+                            <div className={`text-[11px] mt-0.5 ${theme === 'dark' ? 'text-zinc-500' : 'text-zinc-500'}`}>{hint}</div>
+                          </div>
+                          <button
+                            role="switch"
+                            aria-checked={settings[field]}
+                            aria-label={label}
+                            onClick={() => setSettings(st => ({ ...st, [field]: !st[field] }))}
+                            className={`relative w-11 h-6 rounded-full transition-colors shrink-0 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${settings[field] ? 'bg-indigo-500' : theme === 'dark' ? 'bg-zinc-700' : 'bg-zinc-300'}`}
+                          >
+                            <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${settings[field] ? 'left-[22px]' : 'left-0.5'}`} />
+                          </button>
+                        </div>
+                      ))}
 
-                <div>
-                  <div className={`flex items-center justify-between text-xs mb-1 ${theme === 'dark' ? 'text-zinc-300' : 'text-zinc-700'}`}>
-                    <span className="font-semibold">Creativity Temperature</span>
-                    <span className="font-mono text-zinc-400">{settings.temperature}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.0"
-                    max="1.0"
-                    step="0.05"
-                    value={settings.temperature}
-                    onChange={e => setSettings(s => ({ ...s, temperature: parseFloat(e.target.value) }))}
-                    className="w-full accent-indigo-500"
-                  />
-                  <div className="flex justify-between text-[10px] text-zinc-500">
-                    <span>Deterministic (0.0)</span>
-                    <span>Balanced (0.7)</span>
-                    <span>Creative (1.0)</span>
-                  </div>
-                </div>
-              </div>
-            </div>
+                      <div className={`flex items-start gap-2 pt-4 border-t text-xs ${theme === 'dark' ? 'border-zinc-800/60 text-zinc-400' : 'border-zinc-200 text-zinc-600'}`}>
+                        <Keyboard className="w-4 h-4 shrink-0 mt-0.5 text-indigo-500" />
+                        <span>Shortcuts: <strong>Ctrl/Cmd + K</strong> new chat · <strong>Ctrl/Cmd + ,</strong> open or close Settings.</span>
+                      </div>
+                    </section>
+                  )}
 
-            {/* Section 4: Chat History & Data Management */}
-            <div className={`p-5 rounded-2xl border ${theme === 'dark' ? 'bg-[#121215] border-zinc-800/80' : 'bg-white border-zinc-200 shadow-xs'}`}>
-              <h2 className={`text-sm font-semibold mb-3 ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>Data Management</h2>
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  onClick={() => handleDownloadChat('json')}
-                  className={`px-3 py-2 rounded-lg border text-xs transition-colors ${
-                    theme === 'dark' ? 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800' : 'border-zinc-200 bg-zinc-100 text-zinc-800 hover:bg-zinc-200'
-                  }`}
-                >
-                  Export Conversation (JSON)
-                </button>
-                <button
-                  onClick={() => handleDownloadChat('txt')}
-                  className={`px-3 py-2 rounded-lg border text-xs transition-colors ${
-                    theme === 'dark' ? 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800' : 'border-zinc-200 bg-zinc-100 text-zinc-800 hover:bg-zinc-200'
-                  }`}
-                >
-                  Export Conversation (Markdown)
-                </button>
-                <button
-                  onClick={clearAllData}
-                  className="px-3 py-2 rounded-lg border border-rose-900/60 bg-rose-950/20 text-xs text-rose-500 hover:bg-rose-950/40 font-medium"
-                >
-                  Clear All Conversations & Data
-                </button>
+                  {settingsSection === 'models' && (
+                    <section className={`p-5 rounded-2xl border ${theme === 'dark' ? 'bg-[#121215] border-zinc-800/80' : 'bg-white border-zinc-200 shadow-xs'}`} aria-label="Models and API keys">
+                      <div className="flex items-center justify-between mb-2">
+                        <h2 className={`text-sm font-semibold ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>Models & API Keys</h2>
+                        <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-500 border border-indigo-500/20 font-semibold">
+                          {settings.mode === 'ownkey' ? 'Your API key' : 'Free · No key needed'}
+                        </span>
+                      </div>
+                      <p className={`text-xs mb-4 leading-relaxed ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`}>
+                        By default arkAI orchestrates free models for you. Or use only your own provider account with your own key.
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+                        <button
+                          onClick={() => setSettings(st => ({ ...st, mode: 'arkai' }))}
+                          aria-pressed={settings.mode === 'arkai'}
+                          className={`text-left p-4 rounded-xl border transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${settings.mode === 'arkai' ? 'border-indigo-500 bg-indigo-500/10' : theme === 'dark' ? 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700' : 'border-zinc-200 bg-zinc-50 hover:border-zinc-300'}`}
+                        >
+                          <div className="flex items-center gap-2 mb-1">
+                            <Sparkles className="w-4 h-4 text-indigo-500" />
+                            <span className={`text-xs font-semibold ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>arkAI Models (recommended)</span>
+                            {settings.mode === 'arkai' && <CheckCircle2 className="w-4 h-4 text-emerald-500 ml-auto" />}
+                          </div>
+                          <p className={`text-[11px] leading-relaxed ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`}>
+                            Free orchestrated models with automatic failover and a second automatic retry cascade, so “all models busy” stays rare.
+                          </p>
+                        </button>
+                        <button
+                          onClick={() => setSettings(st => ({ ...st, mode: 'ownkey' }))}
+                          aria-pressed={settings.mode === 'ownkey'}
+                          className={`text-left p-4 rounded-xl border transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${settings.mode === 'ownkey' ? 'border-indigo-500 bg-indigo-500/10' : theme === 'dark' ? 'border-zinc-800 bg-zinc-900/60 hover:border-zinc-700' : 'border-zinc-200 bg-zinc-50 hover:border-zinc-300'}`}
+                        >
+                          <div className="flex items-center gap-2 mb-1">
+                            <Key className="w-4 h-4 text-indigo-500" />
+                            <span className={`text-xs font-semibold ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>Use my own API key</span>
+                            {settings.mode === 'ownkey' && <CheckCircle2 className="w-4 h-4 text-emerald-500 ml-auto" />}
+                          </div>
+                          <p className={`text-[11px] leading-relaxed ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`}>
+                            Only that provider's models are used — nothing else. Includes Hugging Face tokens (hf_…).
+                          </p>
+                        </button>
+                      </div>
+
+                      {settings.mode === 'ownkey' && (
+                        <div className="space-y-3">
+                          <div className="relative">
+                            <input
+                              type={showKeyPassword ? 'text' : 'password'}
+                              placeholder="Paste your API key (sk-…, AIza…, xai-…, sk-ant-…, gsk_…, hf_…)"
+                              value={settings.apiKey}
+                              onChange={e => { setSettings(st => ({ ...st, apiKey: e.target.value })); setTestKeyState({ busy: false }); }}
+                              aria-label="Your API key"
+                              autoComplete="off"
+                              className={`w-full rounded-lg pl-3 pr-10 py-2.5 text-xs font-mono outline-none border transition-colors ${theme === 'dark' ? 'bg-zinc-900 border-zinc-800 text-zinc-100 focus:border-indigo-500' : 'bg-zinc-50 border-zinc-300 text-zinc-900 focus:border-indigo-600'}`}
+                            />
+                            <button type="button" onClick={() => setShowKeyPassword(p => !p)} aria-label={showKeyPassword ? 'Hide API key' : 'Show API key'} className="absolute right-3 top-2.5 text-zinc-400 hover:text-zinc-200">
+                              {showKeyPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                            </button>
+                          </div>
+                          {settings.apiKey.trim() && settings.provider === 'auto' && detectProviderClient(settings.apiKey) !== 'auto' && (
+                            <p className="text-[11px] text-emerald-500">Detected provider: {PROVIDER_OPTIONS.find(o => o.id === detectProviderClient(settings.apiKey))?.label}</p>
+                          )}
+                          <div>
+                            <label className={`block text-xs font-semibold mb-1.5 ${theme === 'dark' ? 'text-zinc-300' : 'text-zinc-700'}`}>Provider</label>
+                            <select
+                              value={settings.provider}
+                              onChange={e => { setSettings(st => ({ ...st, provider: e.target.value as any })); setTestKeyState({ busy: false }); }}
+                              aria-label="API key provider"
+                              className={`w-full rounded-lg px-3 py-2 text-xs outline-none border ${theme === 'dark' ? 'bg-zinc-900 border-zinc-800 text-zinc-100 focus:border-indigo-500' : 'bg-zinc-50 border-zinc-300 text-zinc-900 focus:border-indigo-600'}`}
+                            >
+                              {PROVIDER_OPTIONS.map(o => (
+                                <option key={o.id} value={o.id}>{o.label} — {o.hint}</option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              onClick={handleTestKey}
+                              disabled={testKeyState.busy}
+                              className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500/50"
+                            >
+                              {testKeyState.busy ? 'Testing connection…' : 'Test connection'}
+                            </button>
+                            {settings.apiKey && (
+                              <button
+                                onClick={() => { setSettings(st => ({ ...st, apiKey: '' })); setTestKeyState({ busy: false }); showToast('API key removed from this browser.'); }}
+                                className={`px-3.5 py-2 rounded-lg border text-xs font-medium text-rose-500 transition-colors ${theme === 'dark' ? 'border-rose-900/60 hover:bg-rose-950/40' : 'border-rose-200 hover:bg-rose-50'}`}
+                              >
+                                Remove key
+                              </button>
+                            )}
+                          </div>
+                          {testKeyState.message && (
+                            <div className={`flex items-start gap-2 text-xs leading-relaxed px-3 py-2.5 rounded-lg border ${testKeyState.ok ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400'}`} role="status">
+                              {testKeyState.ok ? <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" /> : <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />}
+                              <span>{testKeyState.message}</span>
+                            </div>
+                          )}
+                          <p className={`text-[11px] leading-relaxed ${theme === 'dark' ? 'text-zinc-500' : 'text-zinc-500'}`}>
+                            Your key is stored only in this browser and sent only to that provider when you chat or test it. It is never saved on arkAI's server. Hugging Face hosted models need Inference Providers credit on your HF account.
+                          </p>
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  {settingsSection === 'personalization' && (
+                    <section className={`p-5 rounded-2xl border ${theme === 'dark' ? 'bg-[#121215] border-zinc-800/80' : 'bg-white border-zinc-200 shadow-xs'}`} aria-label="Personalization">
+                      <h2 className={`text-sm font-semibold mb-1 ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>Personalization</h2>
+                      <p className={`text-xs mb-4 ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`}>Tell arkAI how to answer. Applied to every new message.</p>
+                      <label className={`block text-xs font-semibold mb-1.5 ${theme === 'dark' ? 'text-zinc-300' : 'text-zinc-700'}`}>Persona preset</label>
+                      <div className="grid grid-cols-3 gap-2 mb-4">
+                        {(['developer', 'concise', 'support'] as const).map(preset => (
+                          <button
+                            key={preset}
+                            type="button"
+                            aria-pressed={settings.systemPromptPreset === preset}
+                            onClick={() => setSettings(s => ({ ...s, systemPromptPreset: preset, customPrompt: SYSTEM_PRESETS[preset] }))}
+                            className={`py-2 px-3 rounded-lg border text-xs font-medium capitalize transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${settings.systemPromptPreset === preset ? 'border-indigo-500 bg-indigo-500/10 text-indigo-500 font-semibold' : theme === 'dark' ? 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200' : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100'}`}
+                          >
+                            {preset === 'developer' ? 'Developer (thorough)' : preset}
+                          </button>
+                        ))}
+                      </div>
+                      <label className={`block text-xs font-semibold mb-1.5 ${theme === 'dark' ? 'text-zinc-300' : 'text-zinc-700'}`}>Custom instructions</label>
+                      <textarea
+                        rows={5}
+                        value={settings.customPrompt}
+                        onChange={e => setSettings(s => ({ ...s, customPrompt: e.target.value, systemPromptPreset: 'custom' }))}
+                        aria-label="Custom instructions"
+                        className={`w-full rounded-lg p-3 text-xs outline-none focus:border-indigo-500 resize-none leading-relaxed border mb-4 ${theme === 'dark' ? 'bg-zinc-900 border-zinc-800 text-zinc-200' : 'bg-zinc-50 border-zinc-300 text-zinc-900'}`}
+                      />
+                      <div className={`flex items-center justify-between text-xs mb-1 ${theme === 'dark' ? 'text-zinc-300' : 'text-zinc-700'}`}>
+                        <span className="font-semibold">Creativity (temperature)</span>
+                        <span className="font-mono text-zinc-400">{settings.temperature.toFixed(2)}</span>
+                      </div>
+                      <input
+                        type="range" min="0" max="1" step="0.05"
+                        value={settings.temperature}
+                        onChange={e => setSettings(s => ({ ...s, temperature: parseFloat(e.target.value) }))}
+                        aria-label="Creativity temperature"
+                        className="w-full accent-indigo-500"
+                      />
+                      <div className="flex justify-between text-[10px] text-zinc-500">
+                        <span>Precise (0.0)</span><span>Balanced (0.7)</span><span>Creative (1.0)</span>
+                      </div>
+                    </section>
+                  )}
+
+                  {settingsSection === 'appearance' && (
+                    <section className={`p-5 rounded-2xl border ${theme === 'dark' ? 'bg-[#121215] border-zinc-800/80' : 'bg-white border-zinc-200 shadow-xs'}`} aria-label="Appearance">
+                      <h2 className={`text-sm font-semibold mb-1 ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>Appearance</h2>
+                      <p className={`text-xs mb-4 ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`}>Theme applies instantly and is remembered in this browser.</p>
+                      <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Theme">
+                        {([
+                          ['system', 'System', Monitor],
+                          ['light', 'Light', Sun],
+                          ['dark', 'Dark', Moon],
+                        ] as Array<[ThemePreference, string, any]>).map(([id, label, Icon]) => (
+                          <button
+                            key={id}
+                            role="radio"
+                            aria-checked={settings.themePreference === id}
+                            onClick={() => setThemePreference(id)}
+                            className={`flex flex-col items-center gap-2 py-4 rounded-xl border text-xs font-medium transition-all focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${settings.themePreference === id ? 'border-indigo-500 bg-indigo-500/10 text-indigo-500' : theme === 'dark' ? 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200' : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100'}`}
+                          >
+                            <Icon className="w-5 h-5" />
+                            <span>{label}</span>
+                          </button>
+                        ))}
+                      </div>
+                      <p className={`text-[11px] mt-4 leading-relaxed ${theme === 'dark' ? 'text-zinc-500' : 'text-zinc-500'}`}>
+                        arkAI also respects your device's reduced-motion setting for animations.
+                      </p>
+                    </section>
+                  )}
+
+                  {settingsSection === 'data' && (
+                    <section className={`p-5 rounded-2xl border ${theme === 'dark' ? 'bg-[#121215] border-zinc-800/80' : 'bg-white border-zinc-200 shadow-xs'}`} aria-label="Data and privacy">
+                      <h2 className={`text-sm font-semibold mb-1 ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>Data & Privacy</h2>
+                      <p className={`text-xs mb-4 leading-relaxed ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`}>
+                        Chats, drafts and settings live only in this browser ({formatBytes(storageUsageBytes)} used). The server keeps only anonymous model score counters — never your questions or answers.
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 mb-4">
+                        <button onClick={() => handleExportAll('json')} className={`px-3 py-2 rounded-lg border text-xs transition-colors ${theme === 'dark' ? 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800' : 'border-zinc-200 bg-zinc-100 text-zinc-800 hover:bg-zinc-200'}`}>
+                          Export all chats (JSON)
+                        </button>
+                        <button onClick={() => handleExportAll('md')} className={`px-3 py-2 rounded-lg border text-xs transition-colors ${theme === 'dark' ? 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800' : 'border-zinc-200 bg-zinc-100 text-zinc-800 hover:bg-zinc-200'}`}>
+                          Export all chats (Markdown)
+                        </button>
+                        <button onClick={() => importInputRef.current?.click()} className={`flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs transition-colors ${theme === 'dark' ? 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800' : 'border-zinc-200 bg-zinc-100 text-zinc-800 hover:bg-zinc-200'}`}>
+                          <Upload className="w-3.5 h-3.5" /> Import chats (JSON)
+                        </button>
+                        <input
+                          ref={importInputRef}
+                          type="file"
+                          accept="application/json,.json"
+                          className="hidden"
+                          aria-label="Import chats JSON file"
+                          onChange={e => {
+                            const f = e.target.files?.[0];
+                            if (f) handleImportFile(f);
+                            e.target.value = '';
+                          }}
+                        />
+                      </div>
+                      <div className={`pt-4 border-t ${theme === 'dark' ? 'border-zinc-800/60' : 'border-zinc-200'}`}>
+                        <button onClick={clearAllData} className="px-3 py-2 rounded-lg border border-rose-900/60 bg-rose-950/20 text-xs text-rose-500 hover:bg-rose-950/40 font-medium">
+                          Clear all conversations & data
+                        </button>
+                        <p className={`text-[11px] mt-2 ${theme === 'dark' ? 'text-zinc-500' : 'text-zinc-500'}`}>Asks for confirmation first. Export before clearing if you want a backup.</p>
+                      </div>
+                    </section>
+                  )}
+
+                  {settingsSection === 'about' && (
+                    <section className={`p-5 rounded-2xl border ${theme === 'dark' ? 'bg-[#121215] border-zinc-800/80' : 'bg-white border-zinc-200 shadow-xs'}`} aria-label="About arkAI">
+                      <div className="flex items-center justify-between mb-1">
+                        <h2 className={`text-sm font-semibold ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>About arkAI</h2>
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-500 border border-indigo-500/20 font-semibold">v6.0.0</span>
+                      </div>
+                      <p className={`text-xs mb-4 leading-relaxed ${theme === 'dark' ? 'text-zinc-400' : 'text-zinc-600'}`}>
+                        arkAI classifies each question locally in under 2ms, routes it to the best available model, fails over automatically across independent gateways, retries the full cascade once before ever saying “busy”, and labels every answer with the model that produced it. Regenerate always tries a different model and keeps your previous answer if others are busy.
+                      </p>
+                      <div className="flex items-center justify-between mb-2">
+                        <h3 className={`text-xs font-semibold ${theme === 'dark' ? 'text-zinc-200' : 'text-zinc-800'}`}>Live model pool</h3>
+                        <button onClick={loadStatus} className={`flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border transition-colors ${theme === 'dark' ? 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800' : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100'}`}>
+                          <RefreshCw className="w-3.5 h-3.5" /> Refresh
+                        </button>
+                      </div>
+                      {statusError && (
+                        <div className="flex items-start gap-2 text-xs px-3 py-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400 mb-3" role="alert">
+                          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" /><span>{statusError}</span>
+                        </div>
+                      )}
+                      {!statusInfo && !statusError && (
+                        <p className={`text-xs ${theme === 'dark' ? 'text-zinc-500' : 'text-zinc-500'}`}>Loading model status…</p>
+                      )}
+                      {statusInfo && (
+                        <>
+                          <ul className="space-y-1.5 mb-4">
+                            {(statusInfo.models || []).map((m: any) => (
+                              <li key={m.id} className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-xs ${theme === 'dark' ? 'border-zinc-800 bg-zinc-900/60' : 'border-zinc-200 bg-zinc-50'}`}>
+                                <span className={`w-2 h-2 rounded-full shrink-0 ${m.benched ? 'bg-amber-500' : 'bg-emerald-500'}`} aria-hidden="true" />
+                                <span className={`font-medium truncate ${theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'}`}>{m.name}</span>
+                                <span className={`truncate ${theme === 'dark' ? 'text-zinc-500' : 'text-zinc-500'}`}>via {m.gateway_name}</span>
+                                <span className="ml-auto flex items-center gap-1.5 shrink-0">
+                                  <span className={`text-[10px] px-1.5 py-0.5 rounded border ${m.kind === 'booster' ? 'border-indigo-500/30 text-indigo-500 bg-indigo-500/10' : 'border-emerald-500/30 text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'}`}>{m.kind === 'booster' ? 'Booster' : 'Free'}</span>
+                                  {m.benched && <span className="text-[10px] px-1.5 py-0.5 rounded border border-amber-500/30 text-amber-600 dark:text-amber-400 bg-amber-500/10">Cooling down</span>}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                          <h3 className={`text-xs font-semibold mb-2 ${theme === 'dark' ? 'text-zinc-200' : 'text-zinc-800'}`}>Optional owner boosters</h3>
+                          <ul className="space-y-1.5">
+                            {(statusInfo.boosters || []).map((b: any) => (
+                              <li key={b.gateway} className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-xs ${theme === 'dark' ? 'border-zinc-800 bg-zinc-900/60' : 'border-zinc-200 bg-zinc-50'}`}>
+                                <span className={`w-2 h-2 rounded-full shrink-0 ${b.configured ? 'bg-emerald-500' : 'bg-zinc-400'}`} aria-hidden="true" />
+                                <span className={theme === 'dark' ? 'text-zinc-200' : 'text-zinc-800'}>{b.name}</span>
+                                <code className={`font-mono text-[10px] ${theme === 'dark' ? 'text-zinc-500' : 'text-zinc-500'}`}>{b.env_var}</code>
+                                <span className={`ml-auto text-[11px] font-medium ${b.configured ? 'text-emerald-500' : theme === 'dark' ? 'text-zinc-500' : 'text-zinc-500'}`}>{b.configured ? 'Configured' : 'Not configured'}</span>
+                              </li>
+                            ))}
+                          </ul>
+                          <p className={`text-[11px] mt-3 leading-relaxed ${theme === 'dark' ? 'text-zinc-500' : 'text-zinc-500'}`}>
+                            Boosters are set by the site owner as server environment variables. arkAI works fully without them; each configured booster adds an independent route, making “all models busy” rarer.
+                          </p>
+                        </>
+                      )}
+                    </section>
+                  )}
+                </div>
               </div>
             </div>
           </div>
@@ -1209,6 +1563,16 @@ export default function App() {
                             {copiedId === msg.id ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                           </button>
 
+                          {msg.source === 'error' && msg.prompt && (
+                            <button
+                              onClick={() => handleRetryFailed(msg)}
+                              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-indigo-500/50 text-indigo-500 font-medium hover:bg-indigo-500/10 transition-all"
+                              title="Retry this question"
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                              <span>Retry</span>
+                            </button>
+                          )}
                           <button
                             onClick={() => { if (feedbackState[msg.id] !== 'up') { setFeedbackState(prev => ({ ...prev, [msg.id]: 'up' })); sendFeedback(msg, 'up'); } }}
                             className={`p-1 rounded transition-colors ${
@@ -1348,13 +1712,14 @@ export default function App() {
               ref={textareaRef}
               rows={1}
               value={inputQuery}
-              onChange={e => setInputQuery(e.target.value)}
+              onChange={e => { setInputQuery(e.target.value); saveDraft(activeConvId, e.target.value); }}
               onKeyDown={e => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (e.key === 'Enter' && !e.shiftKey && settings.enterToSend) {
                   e.preventDefault();
                   handleSendMessage();
                 }
               }}
+              aria-label="Message arkAI"
               placeholder="Ask arkAI anything..."
               className={`flex-1 resize-none bg-transparent text-[15px] outline-none px-3 py-1.5 max-h-36 ${
                 theme === 'dark' ? 'text-zinc-100 placeholder:text-zinc-500' : 'text-zinc-900 placeholder:text-zinc-400'

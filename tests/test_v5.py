@@ -35,27 +35,27 @@ class TestPatternEnginePython(unittest.TestCase):
 
 
 class TestPoolV5(unittest.TestCase):
-    def test_seven_models_five_families(self):
-        self.assertEqual(len(MODEL_CATALOG), 7)
+    def test_seven_models_five_families(self):  # v6: pruned to 4 free routes
+        self.assertEqual(len(MODEL_CATALOG), 4)
         families = {m["provider_family"] for m in MODEL_CATALOG}
-        self.assertGreaterEqual(len(families), 5)
+        self.assertGreaterEqual(len(families), 4)
 
     def test_new_models_ranked(self):
         code = [m["id"] for m in ranked_models_for_intent("code")]
-        self.assertEqual(code[0], "llm7/deepseek-v4-flash")
+        self.assertEqual(code[0], "pollinations/gpt-oss-20b")
         self.assertEqual(code[1], "llm7/codestral")
         general = [m["id"] for m in ranked_models_for_intent("general")]
         self.assertEqual(general[0], "pollinations/gpt-oss-20b")
-        self.assertEqual(len(general), 7)
+        self.assertEqual(len(general), 4)
 
-    def test_regenerate_walk_visits_all_seven(self):
+    def test_regenerate_walk_visits_all_seven(self):  # v6: all four
         tried, seen = [], []
-        for _ in range(7):
+        for _ in range(4):
             nxt = ranked_models_for_intent("general", exclude=tried)
             self.assertTrue(nxt)
             seen.append(nxt[0]["id"])
             tried.append(nxt[0]["id"])
-        self.assertEqual(len(set(seen)), 7)
+        self.assertEqual(len(set(seen)), 4)
         self.assertEqual(ranked_models_for_intent("general", exclude=tried), [])
 
 

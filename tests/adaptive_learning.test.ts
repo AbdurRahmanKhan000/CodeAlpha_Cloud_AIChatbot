@@ -11,15 +11,15 @@ export async function runAdaptiveLearningTests(): Promise<{ name: string; passed
   const results = [];
 
   results.push({
-    name: 'v5 pool has 7 logical models across 5+ families',
-    passed: MODEL_CATALOG.length === 7 && new Set(MODEL_CATALOG.map(m => m.providerFamily)).size >= 5,
+    name: 'v6 pruned pool has 4 free logical models across 4 families',
+    passed: MODEL_CATALOG.length === 4 && new Set(MODEL_CATALOG.map(m => m.providerFamily)).size >= 4,
     details: MODEL_CATALOG.map(m => m.id).join(', '),
   });
 
   const code = rankedModelsForIntent('code').map(m => m.id);
   results.push({
-    name: 'Code ranking: DeepSeek first, Codestral second',
-    passed: code[0] === 'llm7/deepseek-v4-flash' && code[1] === 'llm7/codestral' && code.length === 7,
+    name: 'Code ranking: Pollinations anchor first, Codestral second (v6 probe evidence)',
+    passed: code[0] === 'pollinations/gpt-oss-20b' && code[1] === 'llm7/codestral' && code.length === 4,
     details: code.join(' > '),
   });
 

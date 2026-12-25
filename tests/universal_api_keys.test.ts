@@ -28,8 +28,8 @@ export function runUniversalKeyTests(): { name: string; passed: boolean; details
     details: `Free catalog: ${MODEL_CATALOG.map(m => m.id).join(', ')}`,
   });
   results.push({
-    name: 'Intent rankings give a distinct best model per intent (Regenerate can hop)',
-    passed: rankedModelsForIntent('code')[0].id !== rankedModelsForIntent('creative')[0].id && rankedModelsForIntent('general').length >= 4,
+    name: 'Reliability anchor first for every intent, full cascade behind it (Regenerate can hop)',
+    passed: rankedModelsForIntent('code')[0].id === 'pollinations/gpt-oss-20b' && rankedModelsForIntent('creative').length >= 4 && rankedModelsForIntent('general', ['pollinations/gpt-oss-20b'])[0].id !== 'pollinations/gpt-oss-20b',
     details: `code->${rankedModelsForIntent('code')[0].id}, creative->${rankedModelsForIntent('creative')[0].id}, general->${rankedModelsForIntent('general')[0].id}`,
   });
   return results;

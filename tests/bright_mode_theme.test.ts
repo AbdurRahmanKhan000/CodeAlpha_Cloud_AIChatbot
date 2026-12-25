@@ -23,9 +23,9 @@ export function runBrightModeTests(): { name: string; passed: boolean; details?:
   });
 
   // Test 2: Hero suggestion prompt card titles contrast in light mode
-  const hasPromptTitleContrast = appContent.includes("theme === 'dark' ? 'text-zinc-200 group-hover:text-white' : 'text-zinc-900 group-hover:text-black'");
+  const hasPromptTitleContrast = appContent.includes("theme === 'dark' ? 'text-zinc-100' : 'text-zinc-900'") && !appContent.includes('suggested question cards');
   results.push({
-    name: 'Starter prompt cards use high-contrast text in Bright Mode',
+    name: 'Empty-state welcome (starter cards removed in v5.1) uses high-contrast text in Bright Mode',
     passed: hasPromptTitleContrast,
     details: 'Visible dark typography on light background verified'
   });
